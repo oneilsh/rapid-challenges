@@ -36,8 +36,7 @@ Technical Implementation template, so whatever works here is a candidate for the
    "Working cleanly" below).
 
 Success: on the Workbench VM, `make derive`, `make baseline` and `make score` run in
-order from a fresh clone. The masked score report is pasted back and filed under
-`results/`.
+order from a fresh clone, and produce a score report.
 
 ## Non-goals (for now)
 
@@ -68,8 +67,10 @@ order from a fresh clone. The masked score report is pasted back and filed under
 - BigQuery, not Spark. Heavy joins stay in SQL; small lookup tables go in as array query
   parameters (the CDR is read-only); only small results come into pandas. Person ID lists
   for the cohort (about 2,800 people) are small enough to pass as parameters.
-- Egress: any count leaving the Workbench goes through the masking rule (1–19 → `<20`,
-  0 stays 0). No percentage, ratio or difference computed from a masked count.
+- Everything stays in the Workbench: nothing is designed for export, and sharing results
+  is a later conversation. During development the user pastes reports and errors back
+  to Claude, so reports and logs mask counts by default (1–19 → `<20`, 0 stays 0; no
+  percentage, ratio or difference computed from a masked count).
 - Outputs go under `RUNS_DIR` in the bucket mount (`$HOME/workspace/<bucket>/...`),
   never into the repo tree.
 
@@ -104,7 +105,7 @@ challenges. Shared helpers are copied from `rapid-challenges` with a provenance 
 rapid-challenge-kit/
   kit/                        generic helpers (any challenge)
     aou.py                    workspace env, BigQuery query / dry run   (copied)
-    egress.py                 cell / mask_counts + a checker for reports (copied + new)
+    egress.py                 cell / mask_counts                       (copied)
     runs.py                   run folders, run manifests, immutability checks
     notebooks.py              run a jupytext notebook headlessly with parameters
     validate.py               check a predictions table against a schema and key set
@@ -119,7 +120,6 @@ rapid-challenge-kit/
       02_baseline_submission.py   fake team: predictions for given dates
       03_score.py             organizer: validate, score, report
   tests/                      local, no BigQuery (synthetic fixtures)
-  results/                    filed masked reports only
   docs/                       workflow, derived-table reference, submission format
   Makefile  CLAUDE.md  README.md  pyproject.toml
 ```
@@ -204,8 +204,8 @@ folder), validates the output, then computes:
 - AUPRC per named disease and by recent wear (14–20 vs 21+ days), where counts allow;
 - counts of persons, person-days and positive labels, masked.
 
-The report (`score-report.md`) is the only output meant to leave the Workbench. It goes
-through the egress checker before it is printed for pasting.
+The report (`score-report.md`) stays in the run folder. Its counts are masked so it can
+be pasted back during development.
 
 ### Working cleanly
 
@@ -221,14 +221,6 @@ through the egress checker before it is printed for pasting.
   timestamp and short commit. Each run folder holds `run.json` (commit, dirty flag,
   CDR, parameters, input table version, package versions, start and end), the executed
   notebook, and a log. Scoring refuses to run from a dirty tree.
-- **What can be shared.** A run writes anything meant to leave the Workbench into its
-  `share/` subfolder and nowhere else. `make share RUN=<path>` runs the egress checker on
-  that folder (every count 0, ≥ 20 or `<20`; flags percentages next to masked cells) and
-  prints the files for copy and paste.
-- **Filing results.** Pasted reports are saved unedited to
-  `results/<stage>/YYYY-MM-DD-<name>.md` with a YAML header (command, parameters,
-  commit, CDR, derived-table version, notes) and indexed in `results/README.md`, as in
-  the audits repo.
 - **Cost guard.** Every query is dry-run first and a run stops over a `--max-tb`
   budget, as in the audits repo's HealthKit audit.
 - **Tests.** Locally, `make test` covers SQL building (with BigQuery faked), the split
@@ -236,12 +228,13 @@ through the egress checker before it is printed for pasting.
   the notebook runner on a synthetic notebook. On the VM, `make smoke` runs each stage on
   a handful of persons and prints only pass or fail.
 - **Docs.** `README.md` (what this is, the local → push → VM pull → make → paste loop),
-  `CLAUDE.md` (the rules above for Claude sessions), `docs/derived-tables.md` (schemas,
+  `CLAUDE.md` (the rules above for Claude sessions, including: nothing leaves the
+  Workbench except what the user pastes back), `docs/derived-tables.md` (schemas,
   definitions, versions), `docs/submission-format.md` (the interface above).
 
 ## Left to the builder
 
 Module boundaries within `kit/` and `challenges/wearables/`, test fixtures, the run-id
 format, the exact Makefile target names beyond `setup`, `deps`, `derive`, `baseline`,
-`score`, `share`, `smoke` and `test`, and the heuristic's exact form, within the
+`score`, `scratch`, `smoke` and `test`, and the heuristic's exact form, within the
 proposal's description.
