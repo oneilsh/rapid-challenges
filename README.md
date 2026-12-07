@@ -5,6 +5,10 @@ Participant-count audits for the RAPID TA1 challenges, run on the All of Us Work
 question like "how many participants have X and Y, broken down by Z", and writes
 egress-safe tables.
 
+The challenge kit (derived tables, submissions, scoring) lives in its own repo,
+[rapid-challenge-kit](https://github.com/oneilsh/rapid-challenge-kit), with its design
+and plan.
+
 ## Layout
 
 | path | what |
