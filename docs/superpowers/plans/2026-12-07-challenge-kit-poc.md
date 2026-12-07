@@ -202,6 +202,7 @@ def test_cohort_params_types():
     - A prediction date is strictly after the pooled first diagnosis (the earliest across diseases).
     - `wear_days_30` counts wear days in d−30 … d−1.
     - Dates inside an ongoing episode are kept. Say so in `docs/derived-tables.md` (Task 8).
+    - The spec's holdout `site` column is left out, because the proof-of-concept scoring doesn't use it.
 
 - [ ] **Step 1: Write failing tests** on a synthetic `Raw`:
   - Person 1: first diagnosis 2023-01-01; wears daily 2023-01-01 … 2024-03-01; episodes on 2023-06-15 and 2023-10-20.
@@ -255,7 +256,7 @@ def test_holdout_side_has_new_persons_and_known_flag():
     4. Writes one `<table>.parquet` per table and `manifest.json` (side, cutoff, cdr, version, train_version, commit, the rule constants, Mondo version, created).
     5. Returns the folder.
   - `summary_lines(tables: dict) -> list[str]`: masked row and person counts per table, for the notebook to print.
-- Notebook `01_derive.py` parameters: `side="train"`, `version=""`, `train_version=""`, `cutoff="2023-10-01"`, `limit_persons=0` (0 means no limit), `max_tb=1.0`, `run_dir=""`. It prints `summary_lines` only, with no table heads.
+- Notebook `01_derive.py` parameters: `side="train"`, `version=""`, `train_version=""`, `cutoff="2023-10-01"`, `limit_persons=0` (0 means no limit), `max_tb=1.0`, `runs_dir=""` (default: the `RUNS_DIR` environment variable), `run_dir=""`. It prints `summary_lines` only, with no table heads.
 
 - [ ] **Step 1: Write failing tests** using a fake `guarded_query` that returns the Task 4 synthetic frames per select (match on the select text), modelled on `rapid-challenges/tests/test_wearables_rare.py::_run_fake_main`.
 
@@ -360,7 +361,7 @@ def test_daily_sql_parses_with_and_without_rhr():
     4. Rows per named disease and per wear bin (`14–20`, `21+`). A row shows AUPRC only when it has ≥ 20 persons and ≥ 20 positives; otherwise it shows `—`, with its counts masked.
   - The minimum sizes are constants `MIN_PERSONS = 20` and `MIN_POS = 20`.
 - Notebook `03_score.py` parameters: `holdout=""` (holdout version folder), `submission_nb=""` (default the repo's `02_baseline_submission.py`), `model_dir=""`, `run_dir=""`, `max_tb=1.0`.
-  1. It runs the submission in predict mode with `run_notebook`, into `run_dir/submission/`, passing the holdout `prediction_dates.parquet` and `output=run_dir/predictions.parquet`.
+  1. It installs the submission's `requirements.txt` with `pip install --user -r`, then runs the submission in predict mode with `run_notebook`, into `run_dir/submission/`, passing the holdout `prediction_dates.parquet` and `output=run_dir/predictions.parquet`.
   2. It validates the output.
   3. It writes `run_dir/score-report.md` and prints it.
 
