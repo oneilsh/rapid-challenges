@@ -1,5 +1,9 @@
 # nextflow-probe
 
+**Status: ruled out (Nov 2026).** Batch workers have no internet access, so a job can't
+install dependencies; Nextflow is not a submission route for the challenge. Kept for
+reference. See [docs/workbench-platform-notes.md](../../docs/workbench-platform-notes.md).
+
 Phase 0 platform test for the wearables challenge: can a Nextflow job on the Workbench do
 what a submission needs? It runs a handful of tiny tasks on Google Batch and writes one
 `summary.md` to the workspace bucket:

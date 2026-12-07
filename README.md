@@ -14,6 +14,7 @@ egress-safe tables.
 | `rapidaudit/aou.py` | workspace env, `query` (parameterized SQL → pandas), cached Mondo download |
 | `rapidaudit/mondo_to_omop_mapping.py` | Mondo → OMOP standard Condition (port of Monarch's mondo2omop) |
 | `rapidaudit/setup_workspace.py` | writes `.workspace_env` from the `wb` CLI |
+| `docs/workbench-platform-notes.md` | what works on the Workbench, what doesn't, and what is left to test |
 | `docs/handoffs/` | session handoffs and per-audit notes |
 
 Shared code was copied from CHARMPheno (`analysis/cloud/`); each copied file names its
