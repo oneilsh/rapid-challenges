@@ -12,7 +12,8 @@ their earliest first diagnosis among them.
 KINDS of wearables data = each Fitbit table present in the CDR, counted as distinct days
 with at least one row: the daily summaries (`activity_summary`, `heart_rate_summary`,
 `sleep_daily_summary`) and, unless `--no-intraday`, the intraday tables
-(`heart_rate_minute_level`, `steps_intraday`, `sleep_level`). `any` = a day in any of
+(`heart_rate_minute_level`, called `heart_rate_intraday` from V9; `steps_intraday`,
+`sleep_level`). `any` = a day in any of
 them. Days strictly before the first diagnosis count as BEFORE; the diagnosis day and
 later count as AFTER.
 
@@ -63,7 +64,8 @@ from rapidaudit.egress import EGRESS_FLOOR, cell, mask_counts
 _TIMING_TABLES = (("activity_summary", ("date",), False),
                   ("heart_rate_summary", ("date",), False),
                   ("sleep_daily_summary", ("sleep_date", "date"), False),
-                  ("heart_rate_minute_level", ("datetime",), True),
+                  ("heart_rate_minute_level", ("datetime",), True),   # V8 and earlier
+                  ("heart_rate_intraday", ("datetime",), True),       # V9 name
                   ("steps_intraday", ("datetime",), True),
                   ("sleep_level", ("sleep_date", "start_datetime"), True))
 ALL = "ALL"

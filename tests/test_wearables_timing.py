@@ -191,3 +191,11 @@ def test_by_disease_keeps_only_diseases_with_a_window_count_over_the_floor():
             "n_rare_nodes": 3, "window_days": 365, "window_thresholds": [7, 10]}
     md = wt.format_report(prof, {"M:1": "foo", "M:3": "bar"}, meta, top=0)
     assert "| M:1 | foo |" in md and "| M:3 |" not in md
+
+
+def test_typed_wear_sql_finds_the_v9_minute_level_heart_rate_table():
+    """V9 renamed heart_rate_minute_level to heart_rate_intraday."""
+    have = {"activity_summary": {"date"}, "heart_rate_intraday": {"datetime"}}
+    sql, found = wt.typed_wear_sql("p.ds", have)
+    assert found == ["activity_summary", "heart_rate_intraday"]
+    assert "`p.ds.heart_rate_intraday`" in sql
