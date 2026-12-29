@@ -141,6 +141,8 @@ def main(argv=None) -> int:
     dn = _disease_nodes(nodes, child_adj)
     subs = _subsets_table(dn.assign(subsets=dn["subsets"].fillna("")))
     rare = {m: bool(r) for m, r in zip(subs["id"], subs[list(RARE_FLAGS)].any(axis=1))}
+    n_rare_unknown = sum(d not in rare for d in d_ids)   # not a Mondo disease node
+    nested = ts.nested_in(d_ids, child_adj)
 
     run = make_runner(args, cdr, stats)
 
@@ -171,26 +173,29 @@ def main(argv=None) -> int:
     res = sq.run_queries(run, lookups, cutoff)
 
     table = rep.disease_table(disorders, ptable, res["yield"], res["head"], res["signal"],
-                              res["bg"], rare)
+                              res["bg"], rare, nested)
     rated = rep.add_rates(table)
     short = rep.shortlist(rated, args.shortlist_rule, args.min_rich, "condition_5",
                           args.min_askable_frequent)
-    pooled = rep.pooled(rated)
+    pooled = rep.pooled(rated, args.min_rich, args.min_askable_frequent, "condition_5",
+                        sample=bool(args.sample_pct))
     pins = {"dismech_commit": args.dismech_commit, "aou_on_mondo_release": sssom.RELEASE,
             "hpo_version": args.hpo_version, "mondo_version": args.mondo_version}
     meta = {"cutoff": args.after, "pins": pins, "sample_pct": args.sample_pct,
-            "dataset": cdr.split(".")[-1]}
+            "dataset": cdr.split(".")[-1], "skips": skips}
     name = run_name(args.after, args.sample_pct)
 
     (out / f"{name}_report.md").write_text(rep.format_report(rated, pooled,
                                                               short, meta))
     rep.masked(rated).to_csv(out / f"{name}_table.tsv", sep="\t", index=False)
-    pooled.to_csv(out / f"{name}_pooled.tsv", sep="\t", index=False)   # disease counts
+    pooled.to_csv(out / f"{name}_pooled.tsv", sep="\t", index=False,
+                  na_rep="unknown")   # disease counts; NA = rarity unknown
     rep.mapping_tsv(ptable, disorders).to_csv(out / f"{name}_mapping.tsv", sep="\t",
                                               index=False)
     (out / f"{name}_run.json").write_text(json.dumps({
         "args": vars(args), "pins": pins, "sssom_sha256": sssom.FILES,
-        "skips": skips, "lookup_sizes": sizes, "request_bytes": req,
+        "skips": skips, "n_rare_unknown": n_rare_unknown,
+        "lookup_sizes": sizes, "request_bytes": req,
         "effective_bg_sample_pct": effective_bg_sample(args.sample_pct, args.bg_sample_pct),
         "gb_billed": stats.get("gb_billed", 0.0), "slot_hours": stats.get("slot_hours", 0.0),
         "n_diseases": len(disorders)}, indent=1, default=str))

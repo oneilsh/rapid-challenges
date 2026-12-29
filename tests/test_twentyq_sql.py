@@ -138,6 +138,8 @@ def test_fill_placeholders():
     assert sq.fill("{t:a} {sample}", {"a": "x"}, {}) == "x "
     with pytest.raises(KeyError, match="missing"):
         sq.fill("{t:missing}", {}, {})
+    with pytest.raises(KeyError, match="x1"):
+        sq.fill("{t:a} {x1}", {"a": "x"}, {})
 
 
 QUERIES = {"yield": "YIELD_SQL", "head": "HEAD_SQL", "signal": "SIGNAL_SQL", "bg": "BG_SQL"}
@@ -290,10 +292,26 @@ def test_head_bins_with_more_ancestors(duck):
 
 def test_signal_counts_distinct_phenotypes(duck):
     s = duck(sq.SIGNAL_SQL, persons=[1, 2, 3, 4])
-    assert list(s.columns) == ["d_idx", "rule", "n_x1", "n_x3"]
+    assert list(s.columns) == ["d_idx", "rule", "n_cond", "n_x1", "n_x3"]
     r = _row(s, d_idx=NPC, rule=1)
-    assert (r.n_x1, r.n_x3) == (1, 0)      # X (via 101 -> Y) and Z: 2 distinct
+    assert (r.n_cond, r.n_x1, r.n_x3) == (1, 1, 0)   # X (via 101 -> Y) and Z: 2 distinct
     assert all(str(t) == "int64" for t in s.dtypes)
+
+
+def test_signal_denominator_is_new_cases_with_a_condition_row(duck):
+    # person 9: new NPC (and NP) case whose only earlier condition is A (700), no
+    # phenotype; persons 2 and 4 are new but have no condition row before the cutoff
+    s = duck(sq.SIGNAL_SQL, persons=[1, 2, 3, 4, 9])
+    r = _row(s, d_idx=NPC, rule=1)
+    assert (r.n_cond, r.n_x1, r.n_x3) == (2, 1, 0)
+    r = _row(s, d_idx=NPC, rule=2)
+    assert (r.n_cond, r.n_x1) == (1, 1)
+    r = _row(s, d_idx=NP, rule=1)
+    assert (r.n_cond, r.n_x1) == (1, 0)
+    y = duck(sq.YIELD_SQL, persons=[1, 2, 3, 4, 9])
+    for d, rule in ((NPC, 1), (NPC, 2), (NP, 1)):   # condition_1 ⊆ n_cond ⊆ new_known
+        yr, sr = _row(y, d_idx=d, rule=rule), _row(s, d_idx=d, rule=rule)
+        assert yr.condition_1 <= sr.n_cond <= yr.new_known
 
 
 def test_bg_excludes_cases(duck):

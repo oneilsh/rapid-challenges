@@ -40,9 +40,10 @@ writes per DisMech disease:
    is the same diagnosis coded less specifically (ICD-10-CM has an unspecified
    Niemann-Pick code next to the type-specific ones), so a large depth-1 share would
    argue for redacting.
-4. **Signal**: of the new known cases, how many have ≥ 1 and ≥ 3 distinct askable
+4. **Signal**: of the new cases with a condition record before the cutoff (`n_cond`, a
+   subset of the new known cases), how many have ≥ 1 and ≥ 3 distinct askable
    phenotypes before the cutoff, against the background rate among non-cases with
-   records before the cutoff. Rates and the ratio only where every count behind them is
+   condition records before the cutoff. Rates and the ratio only where every count behind them is
    ≥ 20.
 
 Plus pooled rows by DisMech `category` and Mondo rare flag, and a ranked shortlist of

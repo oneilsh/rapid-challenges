@@ -363,6 +363,11 @@ _YTX = """ytx AS (
   WHERE c.standard_concept = 'S' AND c.domain_id = 'Condition'
   GROUP BY u.concept_id, u.y_idx)"""
 
+# The (disease, askable X, tag Y) triples, rebuilt from their two factors inside the query.
+_DXY = """dxy AS (
+  SELECT a.d_idx, a.x_idx, b.y_idx
+  FROM {t:dx} a JOIN {t:xy} b ON b.x_idx = a.x_idx)"""
+
 _DOMAINS = (  # name, code, table, concept column, date column
     ("condition", 1, None, None, None),
     ("drug", 2, "drug_exposure", "drug_concept_id", "drug_exposure_start_date"),
@@ -447,24 +452,25 @@ FROM hb
 GROUP BY d_idx, rule, dist_bin
 """
 
-# Per (d_idx, rule): new cases with >= 1 / >= 3 distinct askable phenotypes X of D on
-# condition records before the cutoff (record std concept -> Y via ytx -> X via xy ->
-# askable for D via dx).
-SIGNAL_SQL = "WITH " + BASE_CTES + ",\n" + _YTX + """,
+# Per (d_idx, rule): n_cond = new cases with a condition row before the cutoff (the
+# signal denominator, matching the background's); n_x1 / n_x3 = those with >= 1 / >= 3
+# distinct askable phenotypes X of D on such rows (record std concept -> Y via ytx ->
+# (D, X) via dxy). The outer joins keep persons whose rows tag no phenotype (nx = 0).
+SIGNAL_SQL = "WITH " + BASE_CTES + ",\n" + _YTX + ",\n" + _DXY + """,
 py AS (
   SELECT DISTINCT c.person_id, ytx.y_idx
   FROM cond c
   JOIN newp n ON n.person_id = c.person_id
-  JOIN ytx ON ytx.concept_id = c.std
+  LEFT JOIN ytx ON ytx.concept_id = c.std
   WHERE c.d < {p:cutoff}),
 px AS (
-  SELECT c.person_id, c.d_idx, c.rule, COUNT(DISTINCT a.x_idx) AS nx
+  SELECT c.person_id, c.d_idx, c.rule, COUNT(DISTINCT x.x_idx) AS nx
   FROM newc c
   JOIN py ON py.person_id = c.person_id
-  JOIN {t:xy} xy ON xy.y_idx = py.y_idx
-  JOIN {t:dx} a ON a.x_idx = xy.x_idx AND a.d_idx = c.d_idx
+  LEFT JOIN dxy x ON x.d_idx = c.d_idx AND x.y_idx = py.y_idx
   GROUP BY c.person_id, c.d_idx, c.rule)
 SELECT d_idx, rule,
+  CAST(COUNT(*) AS INT64) AS n_cond,
   """ + _count("nx >= 1", "n_x1") + """,
   """ + _count("nx >= 3", "n_x3") + """
 FROM px
@@ -476,7 +482,7 @@ GROUP BY d_idx, rule
 # those with no label of D on any date. den = all of them minus D's cases among them;
 # n_x1 / n_x3 as in SIGNAL_SQL. One row per disease in `ld` or `dx`.
 BG_SQL = ("WITH " + _COND.replace("{sample}", "{sample} {bg_sample}") + ",\n" + _RES
-          + ",\n" + _YTX + """,
+          + ",\n" + _YTX + ",\n" + _DXY + """,
 bgp AS (SELECT DISTINCT person_id FROM cond WHERE d < {p:cutoff}),
 tot AS (SELECT COUNT(*) AS n FROM bgp),
 dset AS (
@@ -492,13 +498,12 @@ bpy AS (
   FROM cond c JOIN ytx ON ytx.concept_id = c.std
   WHERE c.d < {p:cutoff}),
 bpx AS (
-  SELECT b.person_id, a.d_idx, COUNT(DISTINCT a.x_idx) AS nx
+  SELECT b.person_id, x.d_idx, COUNT(DISTINCT x.x_idx) AS nx
   FROM bpy b
-  JOIN {t:xy} xy ON xy.y_idx = b.y_idx
-  JOIN {t:dx} a ON a.x_idx = xy.x_idx
-  LEFT JOIN pdx ON pdx.person_id = b.person_id AND pdx.d_idx = a.d_idx
+  JOIN dxy x ON x.y_idx = b.y_idx
+  LEFT JOIN pdx ON pdx.person_id = b.person_id AND pdx.d_idx = x.d_idx
   WHERE pdx.person_id IS NULL
-  GROUP BY b.person_id, a.d_idx),
+  GROUP BY b.person_id, x.d_idx),
 bx AS (
   SELECT d_idx,
     SUM(CASE WHEN nx >= 1 THEN 1 ELSE 0 END) AS n_x1,
