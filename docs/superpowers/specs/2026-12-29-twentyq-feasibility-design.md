@@ -28,10 +28,14 @@ writes per DisMech disease:
    many askable among the frequent ones (OBLIGATE, VERY_FREQUENT, FREQUENT) and among
    those marked `diagnostic: true`.
 2. **Yield** (V9, masked): cases; cases first diagnosed on or after the cutoff (`new`);
-   of those, `known` persons (any condition record before the cutoff); and bins of usable
-   record before the cutoff (≥ 1, ≥ 5, ≥ 20 distinct condition concepts).
-3. **Leakage**: of the new known cases, how many already carry a code for a near Mondo
-   ancestor of the disease before the cutoff (the "parents" problem).
+   of those, `known` persons (any EHR record before the cutoff); and bins of usable
+   record before the cutoff (≥ 1, ≥ 5, ≥ 20 distinct concepts), per domain: conditions,
+   drugs, measurements, procedures. Every yield column is given twice, for cases with ≥ 1
+   and ≥ 2 distinct diagnosis dates, so the case rule can be chosen after seeing both.
+3. **Head start**: of the new known cases, how many already carry a code for a near
+   Mondo ancestor of the disease before the cutoff (the "parents" problem). Such codes
+   are fair game (they are pre-diagnosis information), so they stay askable; the count
+   says how many cases are nearly given away.
 4. **Signal**: of the new known cases, how many have ≥ 1 and ≥ 3 distinct askable
    phenotypes before the cutoff, against the background rate among non-cases with
    records before the cutoff. Rates and the ratio only where every count behind them is
@@ -42,8 +46,12 @@ diseases that pass thresholds on all four.
 
 ## Non-goals
 
-- Questions about drugs, labs, procedures, visits or demographics (conditions only).
-  Lab-type phenotypes that don't map are counted as unmapped, not dropped silently.
+- Mapping DisMech to drugs, labs or procedures (its `treatments` and `diagnosis`
+  sections). The challenge will likely allow questions in those domains, evaluated on V10
+  with records cut at the cutoff; a drug given before diagnosis is then legitimate
+  pre-diagnosis information. This audit only measures how rich those domains are before
+  the cutoff. Phenotype signal stays condition-only, and lab-type phenotypes that don't
+  map are counted as unmapped, not dropped silently.
 - Matched controls. The background rate is crude (record length and age differ); it is a
   feasibility signal, not an effect size.
 - The oracle, the agent baselines, the challenge rules, V10.
@@ -74,26 +82,29 @@ Shawn picked B.
 - **aou-on-mondo release** `mapping-guards-v6-2026-12-29`: `aou_mondo.sssom.tsv`
   (source_exact, standard_exact) and `aou_mondo_climb.sssom.tsv` (climb), joined on
   `omop_concept_id`. These define each disease's **label codes**.
-- **HPO → SNOMED**: `hp-snomed-xref.sssom.tsv` from monarch-mapping-commons at commit
-  `0707f87` (sha256 checked, aou-on-mondo's `COMMONS_PIN`), with the `hp.obo` 2026-06-23
-  hierarchy. *Not* the ladder's `aou_mondo_hpo.sssom.tsv`: the ladder gives a concept
-  that has an exact Mondo match no HPO row, but many DisMech phenotypes (aortic aneurysm,
-  seizure) are such concepts.
+- **HPO → OMOP**: the expanded `aou_mondo_hpo.sssom.tsv` from the next aou-on-mondo
+  release (Shawn, in progress): every available HPO mapping, with a flag marking
+  concepts that have a preferred Mondo map. The audit uses all rows and reports how many
+  askable phenotypes rest only on flagged concepts. HPO hierarchy: `hp.obo` 2026-06-23.
+  (The current file drops concepts with an exact Mondo match, such as aortic aneurysm
+  and seizure, which many DisMech phenotypes are.)
 - **Mondo** 2026-06-02 (the repo's cached download) for descendants and ancestors.
 
 ## Definitions
 
 - **Label codes of disease D**: codes whose Mondo label (any rung, ladder precedence as
   aou-on-mondo's `counting.COUNT_SQL`: a source-keyed link wins over standard-keyed ones)
-  is D or a Mondo descendant of D. A **case** has label codes on ≥ `--min-dx-dates`
-  distinct dates (default 2); **first dx** is the earliest.
-- **Leak codes of D**: codes labelled with a Mondo ancestor of D at most `--leak-depth`
-  steps up (default 2), excluding the root grouping classes Mondo's top two levels hold.
-- **Phenotype concepts of HP:X**: SNOMED codes cross-referenced to X or an HPO
-  descendant of X → OMOP concept → standard via 'Maps to' → OMOP descendants
-  (`concept_ancestor`, in SQL), condition domain only, **minus D's label codes and leak
-  codes** (the askable list excludes label-mapped codes in both directions, the
-  literature's main exploit). A phenotype is **askable** if any concept is left.
+  is D or a Mondo descendant of D. A **case** has label codes on ≥ 1 date; the yield
+  columns are also given for ≥ 2 distinct dates. **First dx** is the earliest date
+  either way.
+- **Ancestor codes of D**: codes labelled with a Mondo ancestor of D at most
+  `--leak-depth` steps up (default 2), excluding the grouping classes in Mondo's top two
+  levels. Counted (head start), not excluded.
+- **Phenotype concepts of HP:X**: OMOP concepts mapped to X or an HPO descendant of X in
+  the HPO SSSOM, plus their OMOP descendants (`concept_ancestor`, in SQL), condition
+  domain only, **minus D's own label codes** (so the signal is not the diagnosis itself;
+  for new cases those codes postdate the cutoff anyway). A phenotype is **askable** if any
+  concept is left.
 - **Cutoff**: `--after` (default 2023-10-01, the V8 data cutoff). "Before the cutoff" is
   strictly earlier.
 
@@ -119,6 +130,7 @@ args, pins, thresholds, bytes billed). Filed results follow the repo rules
 
 SQL layout and how many queries; whether DisMech arrives as a tarball or sparse clone;
 PyYAML availability on the Workbench (add to `make deps` if missing); confirming that the
-released SSSOM files already omit the curated exclusions; shortlist thresholds' defaults
-(suggested: ≥ 20 new known cases with ≥ 5 concepts before the cutoff, ≥ 3 askable
-frequent phenotypes); report wording.
+released SSSOM files already omit the curated exclusions; the flag's column name in the
+expanded HPO file (take it from that release); shortlist thresholds' defaults
+(suggested: ≥ 20 new known cases with ≥ 5 condition concepts before the cutoff, ≥ 3
+askable frequent phenotypes); report wording.
