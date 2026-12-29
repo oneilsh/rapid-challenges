@@ -107,7 +107,12 @@ def load_disorders(paths: Iterable[Path]) -> tuple[list[Disorder], dict[str, int
     skips: Counter[str] = Counter()
     by_id: dict[str, list[Disorder]] = {}
     for path in sorted(Path(p) for p in paths):
-        res = parse_disorder(path.read_text(encoding="utf-8"), path.name)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            skips["parse_error"] += 1
+            continue
+        res = parse_disorder(text, path.name)
         if isinstance(res, str):
             skips[res] += 1
         else:
@@ -124,8 +129,9 @@ def load_disorders(paths: Iterable[Path]) -> tuple[list[Disorder], dict[str, int
 
 
 def fetch_disorders(commit: str, cache_dir: Path) -> list[Path]:
-    """Download the pinned DisMech tarball and extract kb/disorders/*.yaml into
-    cache_dir/dismech-<commit[:12]>/disorders/ (skipped if already there)."""
+    """Download the pinned DisMech tarball (~1.6 GB, the whole repository) and extract
+    kb/disorders/*.yaml into cache_dir/dismech-<commit[:12]>/disorders/ (skipped if
+    already there). The tarball is deleted once extracted: the folder is the cache."""
     cache_dir = Path(cache_dir)
     root = cache_dir / f"dismech-{commit[:12]}"
     dest = root / "disorders"
@@ -143,4 +149,5 @@ def fetch_disorders(commit: str, cache_dir: Path) -> list[Path]:
                     src = tf.extractfile(m)
                     (tmp / parts[3]).write_bytes(src.read())
         tmp.rename(dest)
+        Path(tarball).unlink(missing_ok=True)
     return sorted(dest.glob("*.yaml"))

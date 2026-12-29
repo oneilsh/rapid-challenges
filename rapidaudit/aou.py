@@ -2,7 +2,7 @@
 guarded by a dry run, byte cap and timeout), and the cached Mondo / URL downloads.
 
 `download_cached` is copied from CHARMPheno analysis/cloud/anchor_selection_cloud.py
-(`_download_cached`, commit 220ed138). `guarded_query` follows aou-on-mondo
+(`_download_cached`, commit 220ed138), changed to download via a `.part` file. `guarded_query` follows aou-on-mondo
 aou_mondo/vocab.py `BigQueryUsage.run` (commit b7ed5fb).
 """
 from __future__ import annotations
@@ -28,6 +28,23 @@ def workspace_env() -> tuple[str, str]:
     return cdr, billing
 
 
+def _fetch(url: str, dest: Path, sha256: str | None = None) -> None:
+    """Download `url` to `dest` via `dest.part`, renamed only once complete (and, with
+    `sha256`, matching it), so an interrupted or corrupt download never looks cached."""
+    part = dest.with_name(dest.name + ".part")
+    part.unlink(missing_ok=True)
+    try:
+        urllib.request.urlretrieve(url, part)  # noqa: S310 (pinned release URLs)
+        if sha256 is not None:
+            got = _sha256(part)
+            if got != sha256.lower():
+                raise ValueError(f"{dest.name}: sha256 {got} does not match the pinned "
+                                 f"{sha256} (download removed; re-run to try again)")
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def download_cached(version: str, filename: str, cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / f"{version}_{filename}"
@@ -36,7 +53,7 @@ def download_cached(version: str, filename: str, cache_dir: Path) -> Path:
         return dest
     url = _MONDO_RELEASE.format(v=version, f=filename)
     sys.stderr.write(f"[mondo] downloading {url}\n")
-    urllib.request.urlretrieve(url, dest)  # noqa: S310 (trusted Monarch release URL)
+    _fetch(url, dest)
     return dest
 
 
@@ -50,21 +67,22 @@ def _sha256(path: Path) -> str:
 
 def download_url_cached(url: str, name: str, cache_dir: Path,
                         sha256: str | None = None) -> Path:
-    """Download `url` to `cache_dir/name` unless already there. With `sha256`, the file
-    (fresh or cached) must match it; a mismatch deletes the file and raises ValueError."""
+    """Download `url` to `cache_dir/name` unless already there (via `name.part`, renamed
+    on success). With `sha256`, the file (fresh or cached) must match it; a mismatch
+    deletes the file and raises ValueError."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / name
     if dest.exists() and dest.stat().st_size > 0:
         sys.stderr.write(f"[download] cache hit {dest}\n")
+        if sha256 is not None:
+            got = _sha256(dest)
+            if got != sha256.lower():
+                dest.unlink()
+                raise ValueError(f"{name}: sha256 {got} does not match the pinned {sha256} "
+                                 f"(file removed; re-run to download again)")
     else:
         sys.stderr.write(f"[download] {url}\n")
-        urllib.request.urlretrieve(url, dest)  # noqa: S310 (pinned release URL, hash-checked)
-    if sha256 is not None:
-        got = _sha256(dest)
-        if got != sha256.lower():
-            dest.unlink()
-            raise ValueError(f"{name}: sha256 {got} does not match the pinned {sha256} "
-                             f"(file removed; re-run to download again)")
+        _fetch(url, dest, sha256)
     return dest
 
 

@@ -106,3 +106,13 @@ def test_fetch_disorders_extracts_only_top_level_disorder_yaml(tmp_path, monkeyp
     paths = dismech.fetch_disorders("0123456789abcdef", tmp_path / "cache")
     assert [p.name for p in paths] == ["A.yaml"]
     assert paths[0].parent.parent == tmp_path / "cache" / "dismech-0123456789ab"
+    assert not tarball.exists()     # ~1.6 GB: removed once extracted
+    again = dismech.fetch_disorders("0123456789abcdef", tmp_path / "cache")
+    assert [p.name for p in again] == ["A.yaml"]   # the extracted folder is the cache
+
+
+def test_load_disorders_undecodable_file_is_a_parse_error(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_bytes(b"name: \xff\xfe\n")
+    ds, skips = load_disorders([bad, _write(tmp_path, "m.yaml", MARFAN)])
+    assert [d.mondo_id for d in ds] == ["MONDO:0007947"] and skips == {"parse_error": 1}

@@ -46,6 +46,54 @@ def test_download_url_cached_checks_sha256_of_cached_file(tmp_path, monkeypatch)
     assert not (tmp_path / "z.tsv").exists()
 
 
+def _broken_urlretrieve(calls):
+    def fake(url, dest):
+        calls.append((url, dest))
+        with open(dest, "wb") as fh:
+            fh.write(b"ab")          # a partial file, then the connection drops
+        raise OSError("connection reset")
+    return fake
+
+
+def test_download_url_cached_partial_download_is_not_cached(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlretrieve", _broken_urlretrieve(calls))
+    with pytest.raises(OSError):
+        aou.download_url_cached("https://example.org/x.tsv", "x.tsv", tmp_path)
+    assert calls[0][1] == tmp_path / "x.tsv.part"     # written beside, renamed on success
+    assert not (tmp_path / "x.tsv").exists() and not (tmp_path / "x.tsv.part").exists()
+    monkeypatch.setattr(urllib.request, "urlretrieve", _fake_urlretrieve(calls))
+    p = aou.download_url_cached("https://example.org/x.tsv", "x.tsv", tmp_path)
+    assert p.read_bytes() == b"abc" and len(calls) == 2
+
+
+def test_download_url_cached_ignores_leftover_part_and_checks_fresh_hash(tmp_path,
+                                                                        monkeypatch):
+    (tmp_path / "x.tsv.part").write_bytes(b"a")      # from a killed earlier run
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlretrieve", _fake_urlretrieve(calls))
+    p = aou.download_url_cached("https://example.org/x.tsv", "x.tsv", tmp_path,
+                                sha256=ABC_SHA)
+    assert p.read_bytes() == b"abc" and len(calls) == 1
+    assert not (tmp_path / "x.tsv.part").exists()
+    with pytest.raises(ValueError, match="sha256"):
+        aou.download_url_cached("https://example.org/y.tsv", "y.tsv", tmp_path,
+                                sha256="0" * 64)
+    assert not (tmp_path / "y.tsv").exists() and not (tmp_path / "y.tsv.part").exists()
+
+
+def test_download_cached_partial_download_is_not_cached(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(urllib.request, "urlretrieve", _broken_urlretrieve(calls))
+    with pytest.raises(OSError):
+        aou.download_cached("2026-06-02", "mondo_nodes.tsv", tmp_path)
+    dest = tmp_path / "2026-06-02_mondo_nodes.tsv"
+    assert calls[0][1] == tmp_path / "2026-06-02_mondo_nodes.tsv.part"
+    assert not dest.exists() and not (tmp_path / "2026-06-02_mondo_nodes.tsv.part").exists()
+    monkeypatch.setattr(urllib.request, "urlretrieve", _fake_urlretrieve(calls))
+    assert aou.download_cached("2026-06-02", "mondo_nodes.tsv", tmp_path).read_bytes() == b"abc"
+
+
 class _Cfg:
     def __init__(self, **kw):
         self.__dict__.update(kw)

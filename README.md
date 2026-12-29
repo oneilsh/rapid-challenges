@@ -80,7 +80,13 @@ to OMOP, the head start from broader Mondo codes, and the signal rate of phenoty
 against a background sample, plus a shortlist (full runs only); `_mapping.tsv` has no person
 counts. The trial (`--sample-pct 1`) does NOT reduce bytes billed (BigQuery bills the columns
 it scans), so it checks the pipeline and slot time, not cost; `ARGS='--max-gb N'` raises the
-200 GB cap per query. `_run.json` records the pins, lookup sizes, GB billed and slot-hours.
+200 GB cap per query. Before any person query runs, every job's request (query text plus
+packed lookups) is sized and refused above `--max-request-mb` (default 9; BigQuery's limit
+is 10 MB). `_run.json` records the pins, lookup and request sizes, GB billed and
+slot-hours. `nested_in` in the table names the DisMech diseases whose counts include a
+row's: never publish a parent row next to its child. The first run downloads the pinned
+DisMech repository tarball (~1.6 GB, one time) into `data/`, extracts the disorder files and
+deletes the tarball; downloads go through a `.part` file, so an interrupted one is retried.
 
 `make wearables-healthkit [HK=<project>.<dataset>]` (rare autoimmune, inpatient-stay rule)
 covers Apple HealthKit, a stand-alone dataset next to the V9 CDR (Sep 2026 off-cycle
