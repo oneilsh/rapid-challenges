@@ -394,3 +394,29 @@ def test_bigquery_runner_refuses_oversize_request(monkeypatch):
     with pytest.raises(RuntimeError, match="--max-request-mb"):
         run(sq.BG_SQL, world_lookups(world()), CUT, "twentyq bg")
     assert called == []
+
+
+def _inlined_refs(text: str, target: str) -> int:
+    """How many times `target` is evaluated when every CTE is inlined at each reference
+    (BigQuery does not materialise CTEs)."""
+    sqlglot = pytest.importorskip("sqlglot")
+    from collections import Counter
+
+    from sqlglot import exp
+    tree = sqlglot.parse_one(text, read="bigquery")
+    key = "with" if tree.args.get("with") is not None else "with_"   # sqlglot versions
+    ctes = {c.alias: c.this for c in tree.args[key].expressions}
+    body = tree.copy()
+    body.set(key, None)
+
+    def direct(node):
+        return Counter(t.name for t in node.find_all(exp.Table) if t.name in ctes)
+
+    def total(node):
+        return sum(k * (1 if n == target else total(ctes[n])) for n, k in direct(node).items())
+    return total(body)
+
+
+def test_yield_evaluates_the_case_chain_at_most_twice():
+    text, _ = sq.bigquery_job(sq.YIELD_SQL, world_lookups(world()), CUT, cdr="proj.ds")
+    assert _inlined_refs(text, "pdx") <= 2

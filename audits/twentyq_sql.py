@@ -371,32 +371,37 @@ _DOMAINS = (  # name, code, table, concept column, date column
 )
 _RICH_K = (1, 5, 20)
 
-# Records before the cutoff of the new cases' persons, one scan per table: `known` = any
-# row (visits included, concept 0 included), `rich` = distinct non-zero concepts per
-# domain. Only YIELD_SQL needs them; HEAD and SIGNAL count persons with a condition row
-# before the cutoff, who are known by definition.
-_KNOWN = ("""pre AS (
-  SELECT c.person_id, 1 AS dom, c.std AS cid
-  FROM cond c JOIN newp n ON n.person_id = c.person_id
-  WHERE c.d < {p:cutoff}"""
-          + "".join(f"""
-  UNION ALL
-  SELECT t.person_id, {code} AS dom, t.{ccol} AS cid
-  FROM {{t:{table}}} t JOIN newp n ON n.person_id = t.person_id
-  WHERE CAST(t.{dcol} AS DATE) < {{p:cutoff}}""" for _, code, table, ccol, dcol in _DOMAINS[1:])
-          + """
-  UNION ALL
-  SELECT t.person_id, 0 AS dom, 0 AS cid
-  FROM {t:visit_occurrence} t JOIN newp n ON n.person_id = t.person_id
-  WHERE CAST(t.visit_start_date AS DATE) < {p:cutoff}),
-known AS (SELECT DISTINCT person_id FROM pre),
+# Records before the cutoff of the new cases' persons, one scan per table: the five
+# domains' date-filtered rows as ONE union, joined to `newp` once (BigQuery inlines a CTE
+# at every reference, so each extra `newp` reference re-runs the case chain). `rich`
+# has a row for every person with any such record (visits and concept 0 included), i.e.
+# it is also the `known` set, and counts distinct non-zero concepts per domain. Only
+# YIELD_SQL needs it; HEAD and SIGNAL count persons with a condition row before the
+# cutoff, who are known by definition.
+_RICH = ("""pre AS (
+  SELECT u.person_id, u.dom, u.cid
+  FROM (
+    SELECT c.person_id, 1 AS dom, c.std AS cid
+    FROM cond c
+    WHERE c.d < {p:cutoff}"""
+         + "".join(f"""
+    UNION ALL
+    SELECT t.person_id, {code} AS dom, t.{ccol} AS cid
+    FROM {{t:{table}}} t
+    WHERE CAST(t.{dcol} AS DATE) < {{p:cutoff}}""" for _, code, table, ccol, dcol in _DOMAINS[1:])
+         + """
+    UNION ALL
+    SELECT t.person_id, 0 AS dom, 0 AS cid
+    FROM {t:visit_occurrence} t
+    WHERE CAST(t.visit_start_date AS DATE) < {p:cutoff}) u
+  JOIN newp n ON n.person_id = u.person_id),
 rich AS (
   SELECT person_id,"""
-          + ",".join(f"""
-    COUNT(DISTINCT CASE WHEN dom = {code} THEN cid END) AS n_{name}"""
-                     for name, code, *_ in _DOMAINS)
-          + """
-  FROM pre WHERE cid IS NOT NULL AND cid <> 0
+         + ",".join(f"""
+    COUNT(DISTINCT CASE WHEN dom = {code} AND cid <> 0 THEN cid END) AS n_{name}"""
+                    for name, code, *_ in _DOMAINS)
+         + """
+  FROM pre
   GROUP BY person_id)""")
 
 
@@ -407,18 +412,18 @@ def _count(cond: str, alias: str) -> str:
 _NEW = "c.first_dx >= {p:cutoff}"
 
 # Per (d_idx, rule): cases; new (first dx on/after the cutoff); new_known (also a record
-# before the cutoff); {domain}_{k}: new known cases with >= k distinct concepts of that
-# domain before the cutoff (a `rich` row implies `known`).
-YIELD_SQL = ("WITH " + BASE_CTES + ",\n" + _KNOWN + """
+# before the cutoff: a `rich` row); {domain}_{k}: new known cases with >= k distinct
+# concepts of that domain before the cutoff. The case chain runs twice: in `cases` here
+# and under `newp` in `pre`.
+YIELD_SQL = ("WITH " + BASE_CTES + ",\n" + _RICH + """
 SELECT c.d_idx, c.rule,
   CAST(COUNT(*) AS INT64) AS cases,
   """ + _count(_NEW, "`new`") + """,
-  """ + _count(f"{_NEW} AND k.person_id IS NOT NULL", "new_known") + "".join(
+  """ + _count(f"{_NEW} AND r.person_id IS NOT NULL", "new_known") + "".join(
     f""",
   """ + _count(f"{_NEW} AND COALESCE(r.n_{name}, 0) >= {k}", f"{name}_{k}")
     for name, *_ in _DOMAINS for k in _RICH_K) + """
 FROM cases c
-LEFT JOIN known k ON k.person_id = c.person_id
 LEFT JOIN rich r ON r.person_id = c.person_id
 GROUP BY c.d_idx, c.rule
 """)
