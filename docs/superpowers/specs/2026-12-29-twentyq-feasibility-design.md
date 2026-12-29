@@ -32,10 +32,14 @@ writes per DisMech disease:
    record before the cutoff (≥ 1, ≥ 5, ≥ 20 distinct concepts), per domain: conditions,
    drugs, measurements, procedures. Every yield column is given twice, for cases with ≥ 1
    and ≥ 2 distinct diagnosis dates, so the case rule can be chosen after seeing both.
-3. **Head start**: of the new known cases, how many already carry a code for a near
-   Mondo ancestor of the disease before the cutoff (the "parents" problem). Such codes
-   are fair game (they are pre-diagnosis information), so they stay askable; the count
-   says how many cases are nearly given away.
+3. **Head start**: of the new known cases, how many already carry a code for a Mondo
+   ancestor of the disease before the cutoff (the "parents" problem: a Niemann-Pick code
+   before the Niemann-Pick type C one), by the nearest such ancestor's distance: 1, 2,
+   3 or more steps up. Whether the challenge allows, redacts or stratifies on these codes
+   is a challenge-design decision (open); this count informs it. Often the ancestor code
+   is the same diagnosis coded less specifically (ICD-10-CM has an unspecified
+   Niemann-Pick code next to the type-specific ones), so a large depth-1 share would
+   argue for redacting.
 4. **Signal**: of the new known cases, how many have ≥ 1 and ≥ 3 distinct askable
    phenotypes before the cutoff, against the background rate among non-cases with
    records before the cutoff. Rates and the ratio only where every count behind them is
@@ -97,9 +101,9 @@ Shawn picked B.
   is D or a Mondo descendant of D. A **case** has label codes on ≥ 1 date; the yield
   columns are also given for ≥ 2 distinct dates. **First dx** is the earliest date
   either way.
-- **Ancestor codes of D**: codes labelled with a Mondo ancestor of D at most
-  `--leak-depth` steps up (default 2), excluding the grouping classes in Mondo's top two
-  levels. Counted (head start), not excluded.
+- **Ancestor codes of D**: codes labelled with any Mondo ancestor of D, excluding the
+  grouping classes in Mondo's top two levels, each tagged with its shortest distance from
+  D. Counted (head start), not excluded from the phenotype concept sets.
 - **Phenotype concepts of HP:X**: OMOP concepts mapped to X or an HPO descendant of X in
   the HPO SSSOM, plus their OMOP descendants (`concept_ancestor`, in SQL), condition
   domain only, **minus D's own label codes** (so the signal is not the diagnosis itself;
