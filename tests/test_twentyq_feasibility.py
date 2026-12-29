@@ -1,0 +1,66 @@
+import json
+
+import pandas as pd
+
+from audits import twentyq_feasibility as F
+from tests.twentyq_world import cdr_tables, duckdb_runner, world
+
+
+def _toy_mondo(w):
+    ids = sorted({m for p, cs in w.child_adj.items() for m in [p, *cs]})
+    nodes = pd.DataFrame({"id": ids, "category": "biolink:Disease", "name": ids,
+                          "subsets": ["gard_rare" if i == "MONDO:0000300" else "" for i in ids]})
+    edges = pd.DataFrame([(c, "biolink:subclass_of", p)
+                          for p, cs in w.child_adj.items() for c in cs],
+                         columns=["subject", "predicate", "object"])
+    return edges, nodes
+
+
+def test_main_end_to_end_with_fakes(tmp_path, monkeypatch):
+    w = world()
+    edges, nodes = _toy_mondo(w)
+    hpo_sssom = pd.DataFrame({"omop_concept_id": w.hrows["concept_id"].astype(str),
+                              "object_id": w.hrows["hp_id"],
+                              "ladder_resolution": w.hrows["ladder_resolution"]})
+    empty = pd.DataFrame({"omop_concept_id": [], "object_id": [], "aou_rung": []})
+    seen = {}
+
+    def fake_runner(args, cdr, stats):
+        seen["sample"] = (args.sample_pct, args.bg_sample_pct)
+        return duckdb_runner(cdr_tables())
+
+    monkeypatch.setattr(F, "workspace_env", lambda: ("proj.fake_cdr", "billing"))
+    monkeypatch.setattr(F, "load_mondo", lambda args: (edges, nodes))
+    monkeypatch.setattr(F, "load_dismech", lambda args: (w.disorders, {"parse_error": 2}))
+    monkeypatch.setattr(F, "load_sssom", lambda args: (empty, empty, hpo_sssom))
+    # the toy world gives concept 900 both a standard_exact link and an HPO row (the real
+    # release keeps them disjoint, which ladder_links checks): use the toy links directly
+    monkeypatch.setattr(F.sssom, "ladder_links", lambda m, c, h: w.links)
+    monkeypatch.setattr(F, "load_hpo", lambda args: (w.hpo_labels, w.hpo_parents))
+    monkeypatch.setattr(F, "make_runner", fake_runner)
+
+    out = tmp_path / "out"
+    assert F.main(["--out-dir", str(out), "--min-rich", "1", "--min-askable-frequent", "1"]) == 0
+    d = out / "fake_cdr"
+    run = "twentyq_2023-10-01"
+    for suffix in ("_report.md", "_table.tsv", "_pooled.tsv", "_mapping.tsv", "_run.json"):
+        assert (d / f"{run}{suffix}").exists(), suffix
+    table = pd.read_csv(d / f"{run}_table.tsv", sep="\t", dtype=str)
+    for col in ("cases", "new", "new_known", "condition_1"):
+        assert not table[col].isin([str(i) for i in range(1, 20)]).any()
+    assert "bg_den" not in table.columns
+    meta = json.loads((d / f"{run}_run.json").read_text())
+    for k in ("dismech_commit", "aou_on_mondo_release", "hpo_version", "mondo_version"):
+        assert meta["pins"][k]
+    assert meta["skips"] == {"parse_error": 2}
+    assert meta["lookup_sizes"]["total"] > 0 and "links" in meta["lookup_sizes"]
+    assert "Twenty Questions" in (d / f"{run}_report.md").read_text()
+
+
+def test_run_name_and_effective_bg_sample(tmp_path, monkeypatch):
+    assert F.run_name("2023-10-01", None) == "twentyq_2023-10-01"
+    assert F.run_name("2023-10-01", 1) == "twentyq_2023-10-01_sample1"
+    assert F.effective_bg_sample(1, 10) == 1
+    assert F.effective_bg_sample(None, 10) == 10
+    assert F.effective_bg_sample(1, None) == 1
+    assert F.effective_bg_sample(None, None) is None

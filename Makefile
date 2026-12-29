@@ -1,4 +1,4 @@
-.PHONY: help setup deps test runs-dir wearables-rare wearables-rare-exact wearables-rare-autoimmune wearables-timing wearables-timing-autoimmune wearables-timing-cardio wearables-timing-patients wearables-events wearables-events-split wearables-events-sites wearables-healthkit wearables-chel wearables-chel-map nf-bucket nextflow-probe nextflow-probe-summary plot-wearables-timing plot-wearables-events mondo-snomed-review
+.PHONY: help setup deps test runs-dir wearables-rare wearables-rare-exact wearables-rare-autoimmune wearables-timing wearables-timing-autoimmune wearables-timing-cardio wearables-timing-patients wearables-events wearables-events-split wearables-events-sites wearables-healthkit wearables-chel wearables-chel-map nf-bucket nextflow-probe nextflow-probe-summary plot-wearables-timing plot-wearables-events mondo-snomed-review twentyq-feasibility twentyq-feasibility-trial
 
 REPO_ROOT     := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 WORKSPACE_ENV := $(REPO_ROOT)/.workspace_env
@@ -55,6 +55,10 @@ help:
 	@echo "                               *_DO_NOT_EGRESS_chel-map.png / .tsv)"
 	@echo "  make plot-wearables-events REPORT=results/wearables-events/<run>.md"
 	@echo "                             - PNGs from a (masked) timing report -> results/.../<run>/"
+	@echo "  make twentyq-feasibility   - Twenty Questions feasibility audit -> RUNS_DIR/twentyq-feasibility/"
+	@echo "                               (ARGS='--after 2023-10-01 --max-gb 400'; run the trial first)"
+	@echo "  make twentyq-feasibility-trial - same on a 1% person sample (checks the pipeline and slot"
+	@echo "                               time; bytes billed are NOT reduced, see README)"
 	@echo "  make mondo-snomed-review   - score Mondo rare-disease SNOMED xrefs against SNOMED"
 	@echo "                               names (tx.fhir.org) -> results/mondo-snomed-review/"
 
@@ -198,3 +202,15 @@ plot-wearables-timing:
 
 plot-wearables-events:
 	PYTHONPATH=$(REPO_ROOT) uv run python -m audits.wearables_events_plots $(REPORT)
+
+# Twenty Questions feasibility (DisMech phenotypes x AoU cohort). Run the trial first: a 1%
+# sample of persons checks the pipeline and slot time, but BigQuery bills the columns it
+# scans, so bytes billed do not drop; raise the cap with ARGS='--max-gb N'.
+TWENTYQ_OUT := $(RUNS_DIR)/twentyq-feasibility
+twentyq-feasibility: $(WORKSPACE_ENV) | runs-dir
+	mkdir -p "$(TWENTYQ_OUT)" && $(RUN) $(REPO_ROOT)/audits/twentyq_feasibility.py \
+	    --out-dir "$(TWENTYQ_OUT)" --cache-dir "$(REPO_ROOT)/data" \
+	    $(ARGS) 2>&1 | tee -a "$(TWENTYQ_OUT)/twentyq_feasibility_log.md"
+
+twentyq-feasibility-trial:
+	$(MAKE) twentyq-feasibility ARGS="--sample-pct 1 $(ARGS)"
