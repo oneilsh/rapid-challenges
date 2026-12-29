@@ -85,28 +85,38 @@ def _cells_ok(df, skip=()):
                 assert v == "0" or v == "<20" or n >= 20, (c, v)
 
 
-def test_masked_has_no_small_counts_or_bg_den():
+def test_masked_has_no_small_counts_or_bg():
     t = R.add_rates(_table(
         yrows=[_yield(1, 1, condition_20=7, drug_1=1, new=19), _yield(1, 2)],
         sig=[(1, 1, 5, 3), (1, 2, 28, 22)]))
     m = R.masked(t)
-    assert "bg_den" not in m.columns
+    assert not {"bg_den", "bg_x1", "bg_x3"} & set(m.columns)
     for c in ("new", "condition_20", "drug_1", "sig_x1", "head_1"):
         assert m[c].map(lambda v: v == "0" or v == "<20" or int(v.replace(",", "")) >= 20).all()
     assert (m["new"] == "<20").any() and (m["condition_20"] == "<20").any()
     _cells_ok(m, skip=("mondo_id", "name", "category"))
-    p = R.masked(R.pooled(t))
-    assert "bg_den" not in p.columns and not any(c.startswith(("bg_", "sig_rate", "lift"))
-                                                 for c in p.columns)
-    assert len(p) == 4
 
 
-def test_pooled_groups():
-    p = R.pooled(R.add_rates(_table()))
-    assert set(p.columns) >= {"category", "rare", "rule", "n_diseases", "cases"}
-    assert len(p) == 4
-    r = p[(p.rare) & (p.rule == 1)].iloc[0]
-    assert r.cases == 100 and r.n_diseases == 1
+def test_pooled_is_disease_counts_only():
+    t = R.add_rates(_table(yrows=[_yield(1, 1), _yield(1, 2, new_known=10, condition_5=5)],
+                           sig=[(1, 1, 30, 25), (1, 2, 30, 25)]))
+    p = R.pooled(t)
+    assert set(p.columns) == {"category", "rare", "rule", "n_diseases", "n_new_known_20",
+                              "n_rich_20", "n_askable_frequent_3", "n_shortlisted"}
+    assert len(p) == 4 and (p["n_diseases"] == 1).all()
+    npc = p[p.rare]
+    npc1 = npc[npc.rule == 1].iloc[0]
+    # NPC has 1 askable frequent phenotype -> fails n_askable_frequent_3, so not shortlisted
+    assert (npc1.n_new_known_20, npc1.n_rich_20, npc1.n_askable_frequent_3,
+            npc1.n_shortlisted) == (1, 1, 0, 0)
+    npc2 = npc[npc.rule == 2].iloc[0]
+    assert (npc2.n_new_known_20, npc2.n_rich_20) == (0, 0)
+    assert p[~p.rare]["n_new_known_20"].sum() == 0
+
+
+def test_n_unmapped_excludes_flag_only():
+    r = _table().query("mondo_id == 'MONDO:0000300' and rule == 1").iloc[0]
+    assert r.n_flag_only == 1 and r.n_unmapped == 1  # flag-only row is askable
 
 
 def test_shortlist_filters_and_orders():
@@ -123,6 +133,7 @@ def test_shortlist_filters_and_orders():
     # M1 fails richness, M2 fails askable_frequent; M3 (lift higher) before M0
     assert list(s["mondo_id"]) == ["M3", "M0"]
     assert R.shortlist(t, 2).empty
+    assert not {"bg_den", "bg_x1", "bg_x3"} & set(s.columns)
 
 
 def test_report_mentions_sample_and_pins():
@@ -133,7 +144,8 @@ def test_report_mentions_sample_and_pins():
     assert "sample" in txt and "abc123" in txt and "2023-10-01" in txt
     assert "Shortlist" not in txt
     assert "about 100,000" in txt
-    assert "withheld" in txt and "bg_den" not in txt
+    assert "withheld" in txt and "bg_den" not in txt and "bg_x1" not in txt
+    assert "numerators are withheld" in txt
     full = R.format_report(t, R.pooled(t), s, {**meta, "sample_pct": None})
     assert "Shortlist" in full and "sample" not in full.lower().split("nested")[0]
 
