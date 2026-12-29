@@ -64,6 +64,7 @@ setup:
 # The VM image's google-* packages can be mutually out of date; upgrade them as a set.
 deps:
 	python3 -m pip install --user --upgrade google-cloud-bigquery google-api-core google-cloud-core
+	python3 -m pip install --user pyyaml
 
 $(WORKSPACE_ENV):
 	$(MAKE) setup
