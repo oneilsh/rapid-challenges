@@ -142,8 +142,8 @@ def world_lookups(w: SimpleNamespace, top_depth: int = 2) -> dict:
     pt = ts.phenotype_table(w.disorders, kids, set(w.hpo_labels), w.hrows, w.omop_desc,
                             ts.label_std_concepts(w.links, lt))
     yt, y_index = ts.y_tags(w.hrows, w.omop_desc)
-    dxy, _ = ts.dxy_triples(pt, kids, y_index)
-    return sq.query_lookups(w.links, lt, at, yt, dxy)
+    dx, xy, _ = ts.dx_xy(pt, kids, y_index)
+    return sq.query_lookups(w.links, lt, at, yt, dx, xy)
 
 
 def _duck_sample(pct) -> str:

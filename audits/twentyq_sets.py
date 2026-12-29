@@ -126,31 +126,48 @@ def phenotype_table(disorders: list[Disorder], hpo_children: dict, hpo_known: se
 
 
 def y_tags(hrows: pd.DataFrame, omop_desc: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
-    """Frame `concept_id, y_idx` (an OMOP descendant of a concept mapped to an HP term ->
+    """Frame `concept_id, y_idx` (a concept the HPO SSSOM maps DIRECTLY to an HP term ->
     that term's index) and the sorted y index list (HP ids with >= 1 mapped concept present
-    in `omop_desc`). Label codes are NOT subtracted here: they are by definition after the
-    cutoff for new cases and absent for background persons."""
-    d = hrows.merge(omop_desc, on="concept_id")
+    in `omop_desc`, i.e. with a standard Condition concept at or below it). The queries
+    expand the mapped concepts through `concept_ancestor` as `HPO_DESC_SQL` does, so the
+    descendant-expanded map (several times larger) never travels as a parameter. Label
+    codes are NOT subtracted here: they are by definition after the cutoff for new cases
+    and absent for background persons."""
+    d = hrows[hrows["concept_id"].isin(set(omop_desc["concept_id"]))]
     y_index = sorted(d["hp_id"].unique())
     pos = {h: i for i, h in enumerate(y_index)}
-    tags = d[["descendant_id", "hp_id"]].drop_duplicates()
-    out = pd.DataFrame({"concept_id": tags["descendant_id"].astype("int64").values,
+    tags = d[["concept_id", "hp_id"]].drop_duplicates()
+    out = pd.DataFrame({"concept_id": tags["concept_id"].astype("int64").values,
                         "y_idx": tags["hp_id"].map(pos).astype("int64").values})
     return out.sort_values(["concept_id", "y_idx"]).reset_index(drop=True), y_index
 
 
-def dxy_triples(ptable: pd.DataFrame, hpo_children: dict,
-                y_index: list[str]) -> tuple[pd.DataFrame, list[str]]:
-    """Frame `d_idx, x_idx, y_idx` for askable phenotypes X and every Y in
-    ({X} ∪ HPO-descendants(X)) ∩ y_index; plus the sorted distinct askable HP ids."""
+def dx_xy(ptable: pd.DataFrame, hpo_children: dict,
+          y_index: list[str]) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """Frames `d_idx, x_idx` (X is an askable phenotype of D) and `x_idx, y_idx` (Y in
+    ({X} ∪ HPO-descendants(X)) ∩ y_index), plus the sorted distinct askable HP ids. A
+    phenotype's Y set depends only on X, so the (D, X, Y) triples are exactly the join of
+    the two on `x_idx`; shipping the factors keeps the query parameters small."""
     ask = ptable[ptable["askable"]]
     x_index = sorted(ask["hp_id"].unique())
     xpos = {h: i for i, h in enumerate(x_index)}
     ypos = {h: i for i, h in enumerate(y_index)}
-    rows = set()
-    for i, h in zip(ask["d_idx"], ask["hp_id"]):
-        for y in hpo_descendants(hpo_children, h):
-            if y in ypos:
-                rows.add((int(i), xpos[h], ypos[y]))
-    return (pd.DataFrame(sorted(rows), columns=["d_idx", "x_idx", "y_idx"]).astype("int64"),
-            x_index)
+    dx = sorted({(int(i), xpos[h]) for i, h in zip(ask["d_idx"], ask["hp_id"])})
+    xy = sorted({(xpos[h], ypos[y]) for h in x_index
+                 for y in hpo_descendants(hpo_children, h) if y in ypos})
+    return (pd.DataFrame(dx, columns=["d_idx", "x_idx"]).astype("int64"),
+            pd.DataFrame(xy, columns=["x_idx", "y_idx"]).astype("int64"), x_index)
+
+
+def nested_in(d_ids: list[str], child_adj: dict) -> list[str]:
+    """Per disease (in `d_ids` order): the semicolon-joined sorted Mondo ids of the OTHER
+    diseases in `d_ids` whose Mondo closure contains it. Their label sets include this
+    disease's, so their counts include its cases: publishing a parent's count next to a
+    child's lets a reader subtract."""
+    ids = set(d_ids)
+    inside: dict[str, list[str]] = {d: [] for d in d_ids}
+    for p in sorted(ids):
+        for c in _mondo_descendants(child_adj, p) & ids:
+            if c != p:
+                inside[c].append(p)
+    return [";".join(sorted(inside[d])) for d in d_ids]

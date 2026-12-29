@@ -5,8 +5,9 @@ and enough record before it to play against; how much of the disease's phenotype
 maps to OMOP; and how often a phenotype question's answer is already in the record
 before the cutoff (signal) versus in background persons. Only masked counts leave.
 
-Order: inputs -> Mondo / HPO / links -> HPO_DESC_SQL (vocabulary) -> phenotype, y-tag
-and (disease, X, Y) sets -> packed lookups -> the four aggregate queries -> report.
+Order: inputs -> Mondo / HPO / links -> HPO_DESC_SQL (vocabulary) -> phenotype, y-tag,
+(disease, X) and (X, Y) sets -> packed lookups -> request-size pre-flight (every job
+built and sized before any is sent) -> the four aggregate queries -> report.
 Design: docs/superpowers/specs/2026-12-29-twentyq-feasibility-design.md.
 """
 from __future__ import annotations
@@ -74,7 +75,8 @@ def make_runner(args, cdr: str, stats: dict) -> sq.Runner:
     billing = workspace_env()[1]
     return sq.bigquery_runner(bq_client(billing), cdr, sample_pct=args.sample_pct,
                               bg_sample_pct=args.bg_sample_pct, max_gb=args.max_gb,
-                              timeout_min=args.timeout_min, stats=stats)
+                              timeout_min=args.timeout_min, stats=stats,
+                              max_request_mb=args.max_request_mb)
 
 
 # ---- driver --------------------------------------------------------------------------
@@ -96,6 +98,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="trial: percent of persons in ALL queries (bytes billed do not drop)")
     p.add_argument("--max-gb", type=float, default=200)
     p.add_argument("--timeout-min", type=float, default=30)
+    p.add_argument("--max-request-mb", type=float, default=9,
+                   help="refuse a job whose request (query text + packed lookups, as the "
+                        "client serialises them) is over this; BigQuery's limit is 10 MB")
     p.add_argument("--shortlist-rule", type=int, choices=rep.RULES, default=2)
     p.add_argument("--min-rich", type=int, default=20,
                    help="shortlist: new cases with >= 5 condition concepts before the cutoff")
@@ -147,13 +152,21 @@ def main(argv=None) -> int:
     ptable = ts.phenotype_table(disorders, hpo_kids, set(hpo_labels), hrows, omop_desc,
                                 label_std)
     yt, y_index = ts.y_tags(hrows, omop_desc)
-    dxy, _x_index = ts.dxy_triples(ptable, hpo_kids, y_index)
-    lookups = sq.query_lookups(links, lt, at, yt, dxy)
+    dx, xy, _x_index = ts.dx_xy(ptable, hpo_kids, y_index)
+    lookups = sq.query_lookups(links, lt, at, yt, dx, xy)
 
     sizes = {name: int(len(frame)) for name, (frame, _spec) in lookups.items()}
     sizes["total"] = sum(sizes.values())
     for name, n in sizes.items():
-        _say(f"lookup {name}: {n:,} values")   # BigQuery's request limit is ~10 MB
+        _say(f"lookup {name}: {n:,} values")
+
+    # pre-flight: every job's request sized before any of them is sent
+    req = sq.request_sizes(lookups, cutoff, cdr=cdr, sample_pct=args.sample_pct,
+                           bg_sample_pct=args.bg_sample_pct)
+    for job, sz in req.items():
+        _say(f"request {job}: {sz['total'] / 1e6:.2f} MB ("
+             + ", ".join(f"{k} {v / 1e6:.2f}" for k, v in sz.items() if k != "total") + ")")
+    sq.check_request_sizes(req, args.max_request_mb)
 
     res = sq.run_queries(run, lookups, cutoff)
 
@@ -177,7 +190,7 @@ def main(argv=None) -> int:
                                               index=False)
     (out / f"{name}_run.json").write_text(json.dumps({
         "args": vars(args), "pins": pins, "sssom_sha256": sssom.FILES,
-        "skips": skips, "lookup_sizes": sizes,
+        "skips": skips, "lookup_sizes": sizes, "request_bytes": req,
         "effective_bg_sample_pct": effective_bg_sample(args.sample_pct, args.bg_sample_pct),
         "gb_billed": stats.get("gb_billed", 0.0), "slot_hours": stats.get("slot_hours", 0.0),
         "n_diseases": len(disorders)}, indent=1, default=str))

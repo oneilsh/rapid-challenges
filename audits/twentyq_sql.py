@@ -21,6 +21,7 @@ ids leave BigQuery.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from typing import Callable
 
@@ -36,7 +37,8 @@ LINKS: Spec = (("concept_id", 34), ("label", 24), ("step", 2))   # step field = 
 LD: Spec = (("label", 24), ("d_idx", 16))
 ANC: Spec = (("label", 24), ("d_idx", 16), ("dist", 8))
 YT: Spec = (("concept_id", 34), ("y_idx", 16))
-DXY: Spec = (("d_idx", 16), ("x_idx", 16), ("y_idx", 16))
+DX: Spec = (("d_idx", 16), ("x_idx", 16))
+XY: Spec = (("x_idx", 16), ("y_idx", 16))
 HPOC: Spec = (("concept_id", 34),)
 
 # `run(template, lookups, params, label)`: lookups maps a `{t:name}` placeholder to
@@ -116,16 +118,18 @@ def _labels(mondo_ids) -> list[int]:
 
 
 def query_lookups(links: pd.DataFrame, label_targets: pd.DataFrame,
-                  anc_targets: pd.DataFrame, yt: pd.DataFrame,
-                  dxy: pd.DataFrame) -> dict[str, tuple[pd.DataFrame, Spec]]:
-    """The four queries' lookups, keyed by placeholder name: `links` (ladder_links),
-    `ld` (label_targets), `anc` (ancestor_targets), `yt` (y_tags), `dxy` (dxy_triples).
+                  anc_targets: pd.DataFrame, yt: pd.DataFrame, dx: pd.DataFrame,
+                  xy: pd.DataFrame) -> dict[str, tuple[pd.DataFrame, Spec]]:
+    """The four queries' lookups, keyed by placeholder name: `links` and `links_head`
+    (ladder_links), `ld` (label_targets), `anc` (ancestor_targets), `yt` (y_tags: the
+    directly mapped concepts, expanded in the query), `dx` and `xy` (dx_xy).
 
-    Trimmed without changing any result, to keep the parameters small: standard-keyed
-    links (steps 2, 4) only for labels in `ld` or `anc` (every step-1 link stays: a
-    source key blocks its record's standard links whatever its label); `yt` only for
-    `y_idx` in `dxy`. Every lookup is packed once here, so a value that does not fit its
-    field raises ValueError before any query runs."""
+    Trimmed without changing any result, to keep each request under BigQuery's 10 MB
+    limit: `links` holds standard-keyed links (steps 2, 4) only for labels in `ld`
+    (YIELD, SIGNAL, BG), `links_head` also those for labels in `anc` (HEAD); both keep
+    every step-1 link (a source key blocks its record's standard links whatever its
+    label). `yt` only for `y_idx` in `xy`. Every lookup is packed once here, so a value
+    that does not fit its field raises ValueError before any query runs."""
     bad = sorted(set(links["step"]) - {1, 2, 4})
     if bad:
         raise ValueError(f"step: links must be steps 1, 2 or 4, got {bad}")
@@ -137,15 +141,19 @@ def query_lookups(links: pd.DataFrame, label_targets: pd.DataFrame,
     anc = pd.DataFrame({"label": _labels(anc_targets["mondo_id"]),
                         "d_idx": anc_targets["d_idx"].astype("int64").values,
                         "dist": anc_targets["dist"].astype("int64").values})
-    keep = set(ld["label"]) | set(anc["label"])
-    lab = lab[(lab["step"] == 0) | lab["label"].isin(keep)]
     lab = lab.drop_duplicates().sort_values(["concept_id", "label", "step"])
-    yt = yt[yt["y_idx"].isin(set(dxy["y_idx"]))][["concept_id", "y_idx"]]
-    out = {"links": (lab.reset_index(drop=True), LINKS),
+
+    def trim(labels):
+        return lab[(lab["step"] == 0) | lab["label"].isin(labels)].reset_index(drop=True)
+
+    yt = yt[yt["y_idx"].isin(set(xy["y_idx"]))][["concept_id", "y_idx"]].drop_duplicates()
+    out = {"links": (trim(set(ld["label"])), LINKS),
+           "links_head": (trim(set(ld["label"]) | set(anc["label"])), LINKS),
            "ld": (ld.drop_duplicates().reset_index(drop=True), LD),
            "anc": (anc.drop_duplicates().reset_index(drop=True), ANC),
            "yt": (yt.reset_index(drop=True), YT),
-           "dxy": (dxy[["d_idx", "x_idx", "y_idx"]].reset_index(drop=True), DXY)}
+           "dx": (dx[["d_idx", "x_idx"]].drop_duplicates().reset_index(drop=True), DX),
+           "xy": (xy[["x_idx", "y_idx"]].drop_duplicates().reset_index(drop=True), XY)}
     for frame, spec in out.values():
         pack(frame, spec)
     return out
@@ -186,7 +194,7 @@ def fill(sql: str, tables: dict[str, str], params: dict[str, str], sample: str =
             raise KeyError(f"no value for {{{m.group(1)}:{m.group(2)}}}")
         return src[m.group(2)]
     out = _PH.sub(sub, sql).replace("{sample}", sample).replace("{bg_sample}", bg_sample)
-    left = re.search(r"\{[a-z_:]+\}", out)
+    left = re.search(r"\{[a-z0-9_:]+\}", out)
     if left:
         raise KeyError(f"unfilled placeholder {left.group(0)}")
     return out
@@ -219,13 +227,61 @@ def bigquery_job(template: str, lookups: dict, params: dict, *, cdr: str,
     return text, qp
 
 
+def _scalar_json(v) -> str:
+    """A parameter value as google-cloud-bigquery sends it (INT64 and DATE as strings)."""
+    if isinstance(v, (dt.date, dt.datetime)):
+        return v.isoformat()
+    if isinstance(v, (int, np.integer)):
+        return str(int(v))
+    return str(v)
+
+
+def param_api_repr(name: str, typ: str, value) -> dict:
+    """The JSON resource google-cloud-bigquery's `ArrayQueryParameter` /
+    `ScalarQueryParameter.to_api_repr()` builds: every INT64 array element is its own
+    `{"value": "<digits>"}` object, about 30 bytes, which is why the lookups are sized."""
+    if isinstance(value, (list, tuple)):
+        return {"parameterType": {"type": "ARRAY", "arrayType": {"type": typ}},
+                "parameterValue": {"arrayValues": [{"value": _scalar_json(v)}
+                                                   for v in value]},
+                "name": name}
+    return {"parameterType": {"type": typ}, "parameterValue": {"value": _scalar_json(value)},
+            "name": name}
+
+
+def request_bytes(text: str, qp: dict) -> dict[str, int]:
+    """Bytes of a job's request as the client serialises it (`json.dumps`, ASCII): the
+    query text, each parameter, and `total`. The JSON envelope around them adds well under
+    a kilobyte."""
+    out = {"query": len(json.dumps(text))}
+    for name, (typ, value) in qp.items():
+        out[name] = len(json.dumps(param_api_repr(name, typ, value)))
+    out["total"] = sum(out.values())
+    return out
+
+
+def _check_request(label: str, sizes: dict[str, int], max_mb: float) -> None:
+    if sizes["total"] > max_mb * 1e6:
+        parts = {k: v for k, v in sizes.items() if k not in ("total", "query")}
+        big = max(parts, key=parts.get) if parts else "query"
+        raise RuntimeError(
+            f"{label}: request is {sizes['total'] / 1e6:.2f} MB, over the "
+            f"{max_mb:g} MB limit (BigQuery refuses requests over 10 MB; largest lookup "
+            f"{big}: {sizes.get(big, 0) / 1e6:.2f} MB). Raise --max-request-mb only if "
+            f"BigQuery accepts it.")
+
+
 def bigquery_runner(client, cdr: str, *, sample_pct: int | None, bg_sample_pct: int | None,
-                    max_gb: float, timeout_min: float, stats: dict) -> Runner:
-    """A `Runner` on BigQuery: `bigquery_job`, then `guarded_query` (dry run, byte cap,
+                    max_gb: float, timeout_min: float, stats: dict,
+                    max_request_mb: float | None = None) -> Runner:
+    """A `Runner` on BigQuery: `bigquery_job`, a request-size check (refused above
+    `max_request_mb`, before BigQuery sees it), then `guarded_query` (dry run, byte cap,
     timeout; GB billed and slot-hours added into `stats`)."""
     def run(template, lookups, params, label):
         text, qp = bigquery_job(template, lookups, params, cdr=cdr, sample_pct=sample_pct,
                                 bg_sample_pct=bg_sample_pct)
+        if max_request_mb is not None:
+            _check_request(label, request_bytes(text, qp), max_request_mb)
         return guarded_query(client, text, qp, max_gb=max_gb, timeout_min=timeout_min,
                              label=label, stats=stats)
     return run
@@ -260,8 +316,9 @@ _COND = """cond AS (
 # Per condition record its Mondo labels: a step-1 link on the source concept wins;
 # otherwise the standard concept's step-2 / step-4 links (the two are disjoint), and
 # only when the source concept is not a step-1 key (aou-on-mondo counting.COUNT_SQL).
-# dx: per person and disease, the first label date and the number of distinct dates;
-# a concept with several labels in one disease's closure still gives one row.
+# pdx: per person and disease, the first label date and the number of distinct dates;
+# a concept with several labels in one disease's closure still gives one row. HEAD reads
+# `links_head` (also the ancestor labels), the others `links` (label targets only).
 _RES = """links AS (SELECT lk.concept_id, lk.label, lk.step + 1 AS step FROM {t:links} lk),
 src_keys AS (SELECT DISTINCT concept_id FROM links WHERE step = 1),
 res AS (
@@ -273,7 +330,7 @@ res AS (
   LEFT JOIN src_keys x ON x.concept_id = c.src
   JOIN links l ON l.concept_id = c.std AND l.step > 1
   WHERE x.concept_id IS NULL),
-dx AS (
+pdx AS (
   SELECT r.person_id, ld.d_idx, MIN(r.d) AS first_dx, COUNT(DISTINCT r.d) AS n_dates
   FROM res r JOIN {t:ld} ld ON ld.label = r.label
   GROUP BY r.person_id, ld.d_idx)"""
@@ -282,13 +339,29 @@ dx AS (
 # dx on or after the cutoff; newp: their persons (cuts every later scan down to them).
 _CASES = """rules AS (SELECT CAST(1 AS INT64) AS rule UNION ALL SELECT CAST(2 AS INT64) AS rule),
 cases AS (
-  SELECT dx.person_id, dx.d_idx, r.rule, dx.first_dx
-  FROM dx CROSS JOIN rules r
-  WHERE dx.n_dates >= r.rule),
+  SELECT pdx.person_id, pdx.d_idx, r.rule, pdx.first_dx
+  FROM pdx CROSS JOIN rules r
+  WHERE pdx.n_dates >= r.rule),
 newc AS (SELECT person_id, d_idx, rule FROM cases WHERE first_dx >= {p:cutoff}),
 newp AS (SELECT DISTINCT person_id FROM newc)"""
 
 BASE_CTES = ",\n".join([_COND, _RES, _CASES])
+HEAD_BASE_CTES = BASE_CTES.replace("{t:links}", "{t:links_head}")
+
+# The phenotype tags: each concept the HPO SSSOM maps directly to a term Y (`yt`), and
+# its OMOP descendants, kept to standard Condition concepts exactly as HPO_DESC_SQL does
+# (self rows added; concept_ancestor may lack them). Expanding here rather than shipping
+# the expanded map keeps the request small.
+_YTX = """ytx AS (
+  SELECT u.concept_id, u.y_idx
+  FROM (
+    SELECT ca.descendant_concept_id AS concept_id, m.y_idx
+    FROM {t:yt} m JOIN {t:concept_ancestor} ca ON ca.ancestor_concept_id = m.concept_id
+    UNION ALL
+    SELECT m.concept_id, m.y_idx FROM {t:yt} m) u
+  JOIN {t:concept} c ON c.concept_id = u.concept_id
+  WHERE c.standard_concept = 'S' AND c.domain_id = 'Condition'
+  GROUP BY u.concept_id, u.y_idx)"""
 
 _DOMAINS = (  # name, code, table, concept column, date column
     ("condition", 1, None, None, None),
@@ -352,7 +425,7 @@ GROUP BY c.d_idx, c.rule
 
 # Per (d_idx, rule, dist_bin): new cases with a label of a Mondo ancestor of D (`anc`,
 # nearest distance) on a record before the cutoff.
-HEAD_SQL = "WITH " + BASE_CTES + """,
+HEAD_SQL = "WITH " + HEAD_BASE_CTES + """,
 ah AS (
   SELECT r.person_id, a.d_idx, MIN(a.dist) AS dist
   FROM res r
@@ -370,19 +443,21 @@ GROUP BY d_idx, rule, dist_bin
 """
 
 # Per (d_idx, rule): new cases with >= 1 / >= 3 distinct askable phenotypes X of D on
-# condition records before the cutoff (record std concept -> y tags -> (d, x) via dxy).
-SIGNAL_SQL = "WITH " + BASE_CTES + """,
+# condition records before the cutoff (record std concept -> Y via ytx -> X via xy ->
+# askable for D via dx).
+SIGNAL_SQL = "WITH " + BASE_CTES + ",\n" + _YTX + """,
 py AS (
-  SELECT DISTINCT c.person_id, yt.y_idx
+  SELECT DISTINCT c.person_id, ytx.y_idx
   FROM cond c
   JOIN newp n ON n.person_id = c.person_id
-  JOIN {t:yt} yt ON yt.concept_id = c.std
+  JOIN ytx ON ytx.concept_id = c.std
   WHERE c.d < {p:cutoff}),
 px AS (
-  SELECT c.person_id, c.d_idx, c.rule, COUNT(DISTINCT x.x_idx) AS nx
+  SELECT c.person_id, c.d_idx, c.rule, COUNT(DISTINCT a.x_idx) AS nx
   FROM newc c
   JOIN py ON py.person_id = c.person_id
-  JOIN {t:dxy} x ON x.d_idx = c.d_idx AND x.y_idx = py.y_idx
+  JOIN {t:xy} xy ON xy.y_idx = py.y_idx
+  JOIN {t:dx} a ON a.x_idx = xy.x_idx AND a.d_idx = c.d_idx
   GROUP BY c.person_id, c.d_idx, c.rule)
 SELECT d_idx, rule,
   """ + _count("nx >= 1", "n_x1") + """,
@@ -391,32 +466,34 @@ FROM px
 GROUP BY d_idx, rule
 """
 
-# Background, rule-free. Persons in the bg sample (cond is cut to it, so dx sees every
+# Background, rule-free. Persons in the bg sample (cond is cut to it, so pdx sees every
 # record of exactly those persons) with a condition record before the cutoff; for D,
 # those with no label of D on any date. den = all of them minus D's cases among them;
-# n_x1 / n_x3 as in SIGNAL_SQL. One row per disease in `ld` or `dxy`.
-BG_SQL = "WITH " + _COND.replace("{sample}", "{sample} {bg_sample}") + ",\n" + _RES + """,
+# n_x1 / n_x3 as in SIGNAL_SQL. One row per disease in `ld` or `dx`.
+BG_SQL = ("WITH " + _COND.replace("{sample}", "{sample} {bg_sample}") + ",\n" + _RES
+          + ",\n" + _YTX + """,
 bgp AS (SELECT DISTINCT person_id FROM cond WHERE d < {p:cutoff}),
 tot AS (SELECT COUNT(*) AS n FROM bgp),
 dset AS (
   SELECT d_idx FROM (
-    SELECT l1.d_idx FROM {t:ld} l1 UNION ALL SELECT l2.d_idx FROM {t:dxy} l2) u
+    SELECT l1.d_idx FROM {t:ld} l1 UNION ALL SELECT l2.d_idx FROM {t:dx} l2) u
   GROUP BY d_idx),
 bdx AS (
-  SELECT dx.d_idx, COUNT(*) AS n
-  FROM dx JOIN bgp b ON b.person_id = dx.person_id
-  GROUP BY dx.d_idx),
+  SELECT pdx.d_idx, COUNT(*) AS n
+  FROM pdx JOIN bgp b ON b.person_id = pdx.person_id
+  GROUP BY pdx.d_idx),
 bpy AS (
-  SELECT DISTINCT c.person_id, yt.y_idx
-  FROM cond c JOIN {t:yt} yt ON yt.concept_id = c.std
+  SELECT DISTINCT c.person_id, ytx.y_idx
+  FROM cond c JOIN ytx ON ytx.concept_id = c.std
   WHERE c.d < {p:cutoff}),
 bpx AS (
-  SELECT b.person_id, x.d_idx, COUNT(DISTINCT x.x_idx) AS nx
+  SELECT b.person_id, a.d_idx, COUNT(DISTINCT a.x_idx) AS nx
   FROM bpy b
-  JOIN {t:dxy} x ON x.y_idx = b.y_idx
-  LEFT JOIN dx ON dx.person_id = b.person_id AND dx.d_idx = x.d_idx
-  WHERE dx.person_id IS NULL
-  GROUP BY b.person_id, x.d_idx),
+  JOIN {t:xy} xy ON xy.y_idx = b.y_idx
+  JOIN {t:dx} a ON a.x_idx = xy.x_idx
+  LEFT JOIN pdx ON pdx.person_id = b.person_id AND pdx.d_idx = a.d_idx
+  WHERE pdx.person_id IS NULL
+  GROUP BY b.person_id, a.d_idx),
 bx AS (
   SELECT d_idx,
     SUM(CASE WHEN nx >= 1 THEN 1 ELSE 0 END) AS n_x1,
@@ -431,12 +508,32 @@ FROM dset s
 CROSS JOIN tot t
 LEFT JOIN bdx b ON b.d_idx = s.d_idx
 LEFT JOIN bx x ON x.d_idx = s.d_idx
-"""
+""")
+
+
+JOBS = (("yield", YIELD_SQL), ("head", HEAD_SQL), ("signal", SIGNAL_SQL), ("bg", BG_SQL))
+
+
+def request_sizes(lookups: dict, cutoff: dt.date, *, cdr: str, sample_pct: int | None,
+                  bg_sample_pct: int | None) -> dict[str, dict[str, int]]:
+    """Per job of `run_queries`, `request_bytes` of its BigQuery request (pure: builds the
+    text and parameters as `bigquery_runner` would, sends nothing)."""
+    params = {"cutoff": ("DATE", cutoff)}
+    out = {}
+    for name, sql in JOBS:
+        text, qp = bigquery_job(sql, lookups, params, cdr=cdr, sample_pct=sample_pct,
+                                bg_sample_pct=bg_sample_pct)
+        out[name] = request_bytes(text, qp)
+    return out
+
+
+def check_request_sizes(sizes: dict[str, dict[str, int]], max_mb: float) -> None:
+    """RuntimeError naming the first job over `max_mb` MB and its largest lookup."""
+    for name, sz in sizes.items():
+        _check_request(f"twentyq {name}", sz, max_mb)
 
 
 def run_queries(run: Runner, lookups: dict, cutoff: dt.date) -> dict[str, pd.DataFrame]:
     """The four aggregate queries: {"yield", "head", "signal", "bg"} -> frame."""
     params = {"cutoff": ("DATE", cutoff)}
-    return {name: run(sql, lookups, params, f"twentyq {name}")
-            for name, sql in (("yield", YIELD_SQL), ("head", HEAD_SQL),
-                              ("signal", SIGNAL_SQL), ("bg", BG_SQL))}
+    return {name: run(sql, lookups, params, f"twentyq {name}") for name, sql in JOBS}

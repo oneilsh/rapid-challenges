@@ -1,3 +1,4 @@
+import pandas as pd
 from rapidaudit.hpo import children_of
 from tests.twentyq_world import world
 
@@ -69,17 +70,39 @@ def test_y_tags_and_index():
     w = world()
     tags, y_index = ts.y_tags(w.hrows, w.omop_desc)
     assert y_index == ["HP:0000011", "HP:0000020", "HP:0000030"]
+    # the directly mapped concepts only: the query expands them through concept_ancestor
     got = sorted(zip(tags.concept_id, tags.y_idx))
-    assert got == [(100, 0), (101, 0), (200, 1), (900, 2)]
+    assert got == [(100, 0), (200, 1), (900, 2)]
 
 
-def test_dxy_triples_expand_hpo_descendants():
+def test_y_tags_drop_concepts_without_standard_condition_descendants():
+    w = world()
+    hrows = pd.concat([w.hrows, pd.DataFrame({"concept_id": [5555], "hp_id": ["HP:0000031"],
+                                              "ladder_resolution": ["hpo"]})])
+    tags, y_index = ts.y_tags(hrows, w.omop_desc)
+    assert "HP:0000031" not in y_index and 5555 not in set(tags.concept_id)
+
+
+def test_dx_xy_factorise_the_triples():
     w = world()
     pt, kids = _ptable(w)
     _, y_index = ts.y_tags(w.hrows, w.omop_desc)
-    tr, x_index = ts.dxy_triples(pt, kids, y_index)
+    dx, xy, x_index = ts.dx_xy(pt, kids, y_index)
     assert x_index == ["HP:0000010", "HP:0000020"]
     assert y_index.index("HP:0000011") == 0
-    got = set(map(tuple, tr[["d_idx", "x_idx", "y_idx"]].values.tolist()))
-    assert (1, 0, 0) in got and (1, 1, 1) in got and (0, 0, 0) in got
-    assert not any(t[1] == 2 for t in got)
+    assert list(dx.columns) == ["d_idx", "x_idx"] and list(xy.columns) == ["x_idx", "y_idx"]
+    assert set(map(tuple, dx.values.tolist())) == {(0, 0), (1, 0), (1, 1)}
+    # X (x 0) sees Y (y 0) through the HPO hierarchy; Z (x 1) itself; Q is not askable
+    assert set(map(tuple, xy.values.tolist())) == {(0, 0), (1, 1)}
+    triples = dx.merge(xy, on="x_idx")
+    assert set(map(tuple, triples[["d_idx", "x_idx", "y_idx"]].values.tolist())) == {
+        (0, 0, 0), (1, 0, 0), (1, 1, 1)}
+
+
+def test_nested_in_lists_dismech_ancestors():
+    w = world()
+    assert ts.nested_in(w.d_ids, w.child_adj) == ["", "MONDO:0000200"]   # NPC inside NP
+    adj = {**w.child_adj, "MONDO:0000100": ["MONDO:0000200", "MONDO:0000400"],
+           "MONDO:0000400": ["MONDO:0000300"]}
+    ids = ["MONDO:0000100", "MONDO:0000200", "MONDO:0000300", "MONDO:0000999"]
+    assert ts.nested_in(ids, adj) == ["", "MONDO:0000100", "MONDO:0000100;MONDO:0000200", ""]

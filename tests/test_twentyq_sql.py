@@ -29,11 +29,10 @@ def test_pack_roundtrip():
 
 def test_pack_empty():
     df = pd.DataFrame({"d_idx": pd.Series([], dtype="int64"),
-                       "x_idx": pd.Series([], dtype="int64"),
-                       "y_idx": pd.Series([], dtype="int64")})
-    assert sq.pack(df, sq.DXY) == []
-    back = sq.unpack([], sq.DXY)
-    assert list(back.columns) == ["d_idx", "x_idx", "y_idx"] and len(back) == 0
+                       "x_idx": pd.Series([], dtype="int64")})
+    assert sq.pack(df, sq.DX) == []
+    back = sq.unpack([], sq.DX)
+    assert list(back.columns) == ["d_idx", "x_idx"] and len(back) == 0
 
 
 def test_pack_overflow_names_field():
@@ -54,15 +53,23 @@ def test_mondo_int():
 
 def test_query_lookups_encode_world():
     lk = world_lookups(world())
-    assert set(lk) == {"links", "ld", "anc", "yt", "dxy"}
+    assert set(lk) == {"links", "links_head", "ld", "anc", "yt", "dx", "xy"}
     links, spec = lk["links"]
-    assert spec == sq.LINKS
+    assert spec == sq.LINKS and lk["links_head"][1] == sq.LINKS
     got = set(map(tuple, links[["concept_id", "label", "step"]].values.tolist()))
     assert (555, 300, 0) in got and (800, 200, 1) in got and (900, 300, 1) in got
     assert (700, 100, 3) not in got          # A is neither a label nor an ancestor here
-    got1 = set(map(tuple, world_lookups(world(), top_depth=1)["links"][0].values.tolist()))
-    assert (700, 100, 3) in got1             # ... but is an ancestor of NP and NPC here
-    assert set(lk["yt"][0]["y_idx"]) == {0, 1}   # Q (y 2) is in no askable phenotype
+    lk1 = world_lookups(world(), top_depth=1)
+    got1 = set(map(tuple, lk1["links"][0].values.tolist()))
+    head1 = set(map(tuple, lk1["links_head"][0].values.tolist()))
+    assert (700, 100, 3) not in got1         # ... A is an ancestor of NP and NPC here:
+    assert (700, 100, 3) in head1            # only HEAD carries ancestor-only labels
+    assert got1 < head1
+    # the directly mapped concepts, not their OMOP descendants; Q (y 2) is in no askable
+    # phenotype, so its concept 900 is dropped
+    assert sorted(map(tuple, lk["yt"][0].values.tolist())) == [(100, 0), (200, 1)]
+    assert sorted(map(tuple, lk["dx"][0].values.tolist())) == [(NP, 0), (NPC, 0), (NPC, 1)]
+    assert sorted(map(tuple, lk["xy"][0].values.tolist())) == [(0, 0), (1, 1)]
     ld = set(map(tuple, lk["ld"][0][["label", "d_idx"]].values.tolist()))
     assert ld == {(200, NP), (300, NP), (300, NPC)}
     assert set(map(tuple, lk["anc"][0][["label", "d_idx", "dist"]].values.tolist())) == {
@@ -76,10 +83,13 @@ def test_query_lookups_keep_every_source_key():
     at = pd.DataFrame({"mondo_id": pd.Series([], dtype=object),
                        "d_idx": pd.Series([], dtype="int64"), "dist": pd.Series([], dtype="int64")})
     yt = pd.DataFrame({"concept_id": [5], "y_idx": [0]})
-    dxy = pd.DataFrame({"d_idx": [0], "x_idx": [0], "y_idx": [0]})
-    lk = sq.query_lookups(links, lt, at, yt, dxy)
+    dx = pd.DataFrame({"d_idx": [0], "x_idx": [0]})
+    xy = pd.DataFrame({"x_idx": [0], "y_idx": [0]})
+    lk = sq.query_lookups(links, lt, at, yt, dx, xy)
     # a source key to an unrelated label still blocks its record's standard links
     assert sorted(map(tuple, lk["links"][0].values.tolist())) == [(900, 300, 1), (999, 100, 0)]
+    assert sorted(map(tuple, lk["links_head"][0].values.tolist())) == [
+        (900, 300, 1), (999, 100, 0)]
 
 
 def test_query_lookups_fail_before_any_query():
@@ -90,7 +100,7 @@ def test_query_lookups_fail_before_any_query():
     with pytest.raises(ValueError, match="concept_id"):
         sq.query_lookups(w.links, pd.DataFrame({"mondo_id": ["MONDO:0000300"], "d_idx": [0]}),
                          pd.DataFrame({"mondo_id": [], "d_idx": [], "dist": []}), big,
-                         lk["dxy"][0])
+                         lk["dx"][0], lk["xy"][0])
 
 
 def test_unpack_sql_matches_python_on_duckdb():
@@ -142,7 +152,7 @@ def _bq_text(template, lookups, **kw):
 
 def test_unpack_sql_parses_as_bigquery():
     sqlglot = pytest.importorskip("sqlglot")
-    for spec in (sq.LINKS, sq.LD, sq.ANC, sq.YT, sq.DXY, sq.HPOC):
+    for spec in (sq.LINKS, sq.LD, sq.ANC, sq.YT, sq.DX, sq.XY, sq.HPOC):
         sqlglot.parse_one(f"SELECT * FROM {sq.unpack_sql('p', spec)}", read="bigquery")
 
 
@@ -153,7 +163,9 @@ def test_queries_parse_as_bigquery(name):
     assert "`proj.ds.condition_occurrence`" in text and "@cutoff" in text
     assert "{" not in text and "FARM_FINGERPRINT" in text
     assert params["cutoff"] == ("DATE", CUTOFF)
-    assert params["links"][0] == "INT64" and params["ld"][0] == "INT64"
+    links = "links_head" if name == "head" else "links"
+    assert params[links][0] == "INT64" and params["ld"][0] == "INT64"
+    assert set(params) & {"links", "links_head"} == {links}
     for k, (t, v) in params.items():   # every lookup is one packed INT64 array
         if k != "cutoff":
             assert t == "INT64" and isinstance(v, list) and f"UNNEST(@{k})" in text
@@ -189,7 +201,8 @@ def test_bigquery_runner_calls_guarded_query(monkeypatch):
     assert list(out["x"]) == [1]
     assert seen["client"] == "CLIENT" and seen["label"] == "bg" and seen["max_gb"] == 50
     assert "< 10" in seen["sql"] and set(seen["params"]) == {"cutoff", "links", "ld", "yt",
-                                                             "dxy"}
+                                                             "dx", "xy"}
+    assert "`proj.ds.concept_ancestor`" in seen["sql"]   # yt is expanded in the query
 
 
 # ---- DuckDB semantics ------------------------------------------------------------------
@@ -313,3 +326,71 @@ def test_run_queries_returns_the_four(duck):
     out = sq.run_queries(duckdb_runner(t), world_lookups(world()), CUTOFF)
     assert set(out) == {"yield", "head", "signal", "bg"}
     assert "new" in out["yield"].columns
+
+
+def test_signal_and_bg_expand_mapped_concepts_in_the_query(duck):
+    # yt ships 100 (-> Y) only; its standard Condition descendant 101 matches through
+    # concept_ancestor, its Drug-domain (102) and non-standard (103) descendants do not
+    t = cdr_tables()
+    extra = pd.DataFrame(
+        [(10, 900, 0, "2024-01-01"), (10, 101, 0, "2023-01-01"),
+         (11, 900, 0, "2024-01-01"), (11, 102, 0, "2023-01-01"), (11, 103, 0, "2023-02-01"),
+         (12, 101, 0, "2023-01-01"), (13, 102, 0, "2023-01-01")],
+        columns=t["condition_occurrence"].columns)
+    extra["condition_start_date"] = pd.to_datetime(extra["condition_start_date"])
+    t["condition_occurrence"] = pd.concat([t["condition_occurrence"], extra],
+                                          ignore_index=True).astype(
+        {"person_id": "int64", "condition_concept_id": "int64",
+         "condition_source_concept_id": "int64"})
+    t = only_persons(t, [10, 11, 12, 13])
+    lk = world_lookups(world())
+    assert 101 not in set(lk["yt"][0]["concept_id"])
+    s = duckdb_runner(t)(sq.SIGNAL_SQL, lk, CUT, "test")
+    r = _row(s, d_idx=NPC, rule=1)
+    assert (r.n_x1, r.n_x3) == (1, 0)          # person 10 only
+    b = duckdb_runner(t)(sq.BG_SQL, lk, CUT, "test")
+    r = _row(b, d_idx=NPC)
+    assert (r.den, r.n_x1) == (2, 1)           # persons 12 and 13; 12 has X via 101
+
+
+# ---- request size -------------------------------------------------------------------
+
+def test_param_json_mirrors_client_wire_format():
+    rep = sq.param_api_repr("lk", "INT64", [7, 123])
+    assert rep == {"parameterType": {"type": "ARRAY", "arrayType": {"type": "INT64"}},
+                   "parameterValue": {"arrayValues": [{"value": "7"}, {"value": "123"}]},
+                   "name": "lk"}
+    assert sq.param_api_repr("cutoff", "DATE", CUTOFF) == {
+        "parameterType": {"type": "DATE"}, "parameterValue": {"value": "2023-10-01"},
+        "name": "cutoff"}
+    import json
+    sizes = sq.request_bytes("SELECT 1", {"lk": ("INT64", [7, 123]),
+                                          "cutoff": ("DATE", CUTOFF)})
+    assert sizes["lk"] == len(json.dumps(rep))
+    assert sizes["query"] == len(json.dumps("SELECT 1"))
+    assert sizes["total"] == sizes["lk"] + sizes["query"] + sizes["cutoff"]
+
+
+def test_request_sizes_cover_every_job_and_lookup():
+    sizes = sq.request_sizes(world_lookups(world()), CUTOFF, cdr="proj.ds", sample_pct=None,
+                             bg_sample_pct=10)
+    assert set(sizes) == {"yield", "head", "signal", "bg"}
+    assert "links_head" in sizes["head"] and "links" not in sizes["head"]
+    assert {"links", "ld", "yt", "dx", "xy"} <= set(sizes["signal"])
+    assert all(s["total"] > s["query"] > 0 for s in sizes.values())
+    sq.check_request_sizes(sizes, 9)            # tiny: passes
+    with pytest.raises(RuntimeError, match=r"signal.*--max-request-mb") as e:
+        sizes["signal"]["xy"] = 9_500_000
+        sizes["signal"]["total"] += 9_500_000
+        sq.check_request_sizes(sizes, 9)
+    assert "xy" in str(e.value)
+
+
+def test_bigquery_runner_refuses_oversize_request(monkeypatch):
+    called = []
+    monkeypatch.setattr(sq, "guarded_query", lambda *a, **k: called.append(1))
+    run = sq.bigquery_runner("CLIENT", "proj.ds", sample_pct=None, bg_sample_pct=10,
+                             max_gb=50, timeout_min=5, stats={}, max_request_mb=0.001)
+    with pytest.raises(RuntimeError, match="--max-request-mb"):
+        run(sq.BG_SQL, world_lookups(world()), CUT, "twentyq bg")
+    assert called == []

@@ -1,6 +1,7 @@
 import json
 
 import pandas as pd
+import pytest
 
 from audits import twentyq_feasibility as F
 from tests.twentyq_world import cdr_tables, duckdb_runner, world
@@ -54,6 +55,8 @@ def test_main_end_to_end_with_fakes(tmp_path, monkeypatch):
         assert meta["pins"][k]
     assert meta["skips"] == {"parse_error": 2}
     assert meta["lookup_sizes"]["total"] > 0 and "links" in meta["lookup_sizes"]
+    assert set(meta["request_bytes"]) == {"yield", "head", "signal", "bg"}
+    assert meta["request_bytes"]["signal"]["xy"] > 0 and meta["args"]["max_request_mb"] == 9
     assert "Twenty Questions" in (d / f"{run}_report.md").read_text()
 
 
@@ -64,3 +67,32 @@ def test_run_name_and_effective_bg_sample(tmp_path, monkeypatch):
     assert F.effective_bg_sample(None, 10) == 10
     assert F.effective_bg_sample(1, None) == 1
     assert F.effective_bg_sample(None, None) is None
+
+
+def test_oversize_request_is_refused_before_the_queries(tmp_path, monkeypatch):
+    w = world()
+    edges, nodes = _toy_mondo(w)
+    hpo_sssom = pd.DataFrame({"omop_concept_id": w.hrows["concept_id"].astype(str),
+                              "object_id": w.hrows["hp_id"],
+                              "ladder_resolution": w.hrows["ladder_resolution"]})
+    empty = pd.DataFrame({"omop_concept_id": [], "object_id": [], "aou_rung": []})
+    labels = []
+
+    def fake_runner(args, cdr, stats):
+        inner = duckdb_runner(cdr_tables())
+
+        def run(template, lookups, params, label):
+            labels.append(label)
+            return inner(template, lookups, params, label)
+        return run
+
+    monkeypatch.setattr(F, "workspace_env", lambda: ("proj.fake_cdr", "billing"))
+    monkeypatch.setattr(F, "load_mondo", lambda args: (edges, nodes))
+    monkeypatch.setattr(F, "load_dismech", lambda args: (w.disorders, {}))
+    monkeypatch.setattr(F, "load_sssom", lambda args: (empty, empty, hpo_sssom))
+    monkeypatch.setattr(F.sssom, "ladder_links", lambda m, c, h: w.links)
+    monkeypatch.setattr(F, "load_hpo", lambda args: (w.hpo_labels, w.hpo_parents))
+    monkeypatch.setattr(F, "make_runner", fake_runner)
+    with pytest.raises(RuntimeError, match="twentyq yield.*--max-request-mb"):
+        F.main(["--out-dir", str(tmp_path / "out"), "--max-request-mb", "0.001"])
+    assert labels == ["twentyq hpo_desc"]       # vocabulary only; no CDR person query ran
